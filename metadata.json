@@ -1,0 +1,6 @@
+{
+  "name": "Shri Shri Buri Kali Mata Temple",
+  "description": "Official web and Android application for Shri Shri Buri Kali Mata Temple in Jiaganj, Murshidabad, West Bengal — temple timings, Kali Puja countdown, gallery, videos, devotee assistant, and full Admin Panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

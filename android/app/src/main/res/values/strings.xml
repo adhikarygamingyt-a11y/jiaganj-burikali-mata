@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Buri Kali Mata</string>
+    <string name="title_activity_main">Buri Kali Mata</string>
+    <string name="package_name">com.jiaganj.burikalimata</string>
+    <string name="custom_url_scheme">com.jiaganj.burikalimata</string>
+</resources>
