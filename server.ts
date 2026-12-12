@@ -3,7 +3,6 @@ import express, { type Request, type Response } from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
-import { GoogleGenAI } from '@google/genai';
 import {
   loadDb,
   saveDb,
@@ -13,7 +12,35 @@ import {
   type DbProfile,
   type DbState,
 } from './server/db';
-import { ADMIN_EMAILS } from './src/lib/constants';
+import {
+  buildChatbotSystemInstruction,
+  classifyChatIntent,
+  mapAiErrorMessage,
+  matchVerifiedTempleKnowledge,
+  normalizeChatHistory,
+} from './server/chatPrompt';
+import {
+  checkAndRecordThrottle,
+  dedupeInFlight,
+  fetchWithRetry,
+  generateChatReplyWithRetry,
+} from './server/geminiClient';
+import {
+  computePanjikaDay,
+  getCurrentIstYmd,
+  getMonthDays,
+  getUpcomingEvents,
+  getYearSummary,
+} from './server/panjika';
+import {
+  appendAiLog,
+  applyProposalChange,
+  rollbackHistoryChange,
+  runAiResearch,
+  runWebsiteHealthCheck,
+  runWebsiteScan,
+} from './server/aiBrain';
+import { ADMIN_EMAILS, DEFAULT_CONFIG, safeAudioUrl } from './src/lib/constants';
 
 const PORT = Number(process.env.PORT || 3000);
 const GRAPH_VERSION = 'v21.0';
@@ -130,7 +157,7 @@ async function fetchYoutube(handleOrId: string, apiKey: string) {
     ? `id=${encodeURIComponent(handleOrId)}`
     : `forHandle=${encodeURIComponent(handleOrId.replace(/^@/, ''))}`;
   const url = `https://www.googleapis.com/youtube/v3/channels?part=statistics,snippet&${param}&key=${encodeURIComponent(apiKey)}`;
-  const resp = await fetch(url);
+  const resp = await fetchWithRetry(url);
   const data = (await resp.json().catch(() => null)) as {
     error?: { message?: string };
     items?: { statistics?: { subscriberCount?: string; viewCount?: string; videoCount?: string }; snippet?: { title?: string } }[];
@@ -155,7 +182,7 @@ async function fetchInstagram(igUserId: string, token: string) {
   if (!token) throw new Error('No Instagram access token is saved. Connect an account in API Settings.');
   if (!igUserId) throw new Error('No Instagram Business User ID is saved. Add one in API Settings.');
   const url = `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(igUserId)}?fields=followers_count,username&access_token=${encodeURIComponent(token)}`;
-  const resp = await fetch(url);
+  const resp = await fetchWithRetry(url);
   const data = (await resp.json().catch(() => null)) as {
     error?: { code?: number; message?: string };
     followers_count?: number;
@@ -181,7 +208,7 @@ async function fetchFacebook(pageId: string, token: string) {
   if (!token) throw new Error('No Facebook access token is saved. Connect a page in API Settings.');
   if (!pageId) throw new Error('No Facebook Page ID is saved. Add one in API Settings.');
   const url = `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(pageId)}?fields=followers_count,fan_count,name&access_token=${encodeURIComponent(token)}`;
-  const resp = await fetch(url);
+  const resp = await fetchWithRetry(url);
   const data = (await resp.json().catch(() => null)) as {
     error?: { code?: number; message?: string };
     followers_count?: number;
@@ -645,21 +672,34 @@ export async function createServer() {
       if (action === 'ask') {
         const settingsRow = db.chatbot_settings[0];
         if (!settingsRow?.enabled) {
-          res.status(503).json({ error: 'The chatbot is currently disabled.' });
+          res.status(503).json({ error: 'দুঃখিত, এই মুহূর্তে AI চ্যাটবট সাময়িকভাবে বন্ধ রয়েছে।' });
           return;
         }
         const question = String(req.body?.question || '').slice(0, 2000).trim();
         if (!question) {
-          res.status(400).json({ error: 'Please enter a question.' });
+          res.status(400).json({ error: 'অনুগ্রহ করে আপনার প্রশ্নটি লিখুন।' });
           return;
         }
-        const sessionId = String(req.body?.sessionId || '').slice(0, 64);
-        const history = Array.isArray(req.body?.history)
-          ? (req.body.history as { role?: string; content?: string }[]).slice(-8).map((t) => ({
-              role: t.role === 'bot' ? 'bot' : 'visitor',
-              content: String(t.content ?? '').slice(0, 1000),
-            }))
-          : [];
+        const sessionId = String(req.body?.sessionId || '').slice(0, 64) || 'anon';
+        const clientIp = (req.ip || req.socket.remoteAddress || 'local').slice(0, 64);
+        const history = normalizeChatHistory(req.body?.history, 20);
+        const intent = classifyChatIntent(question, history);
+
+        const cfg = db.site_config[0]?.config;
+        const faqs = db.faq_entries.filter((f) => f.active).slice(0, 50);
+        const kb = db.chatbot_knowledge.filter((k) => k.active).slice(0, 100);
+        const fallback =
+          settingsRow.fallback_message ||
+          'দুঃখিত, এই তথ্যটি বর্তমানে আমাদের কাছে উপলব্ধ নেই। সঠিক তথ্যের জন্য অনুগ্রহ করে মন্দিরের প্রশাসনের সঙ্গে যোগাযোগ করুন।';
+        const contactInfo = {
+          email: settingsRow.contact_email || cfg?.email || '',
+          phone: settingsRow.contact_phone || cfg?.phone || '',
+        };
+
+        const todayDay = computePanjikaDay(getCurrentIstYmd(), db.temple_special_hours);
+        const todayPanjikaSummary = `${todayDay.bengaliDateFull}, ${todayDay.weekdayBn}, ${todayDay.pakshaBn}, তিথি: ${todayDay.tithi.name} (${todayDay.tithi.endTimeIst}), নক্ষত্র: ${todayDay.nakshatra.name} (${todayDay.nakshatra.endTimeIst}), সূর্যোদয় ${todayDay.sunriseIst}, সূর্যাস্ত ${todayDay.sunsetIst}${
+          todayDay.festivals.length ? `, উৎসব/বিশেষ তিথি: ${todayDay.festivals.map((f) => f.title).join(', ')}` : ''
+        }`;
 
         db.chat_messages.unshift({
           id: crypto.randomUUID(),
@@ -671,66 +711,54 @@ export async function createServer() {
         });
 
         const apiKey = (settingsRow.ai_credential || process.env.GEMINI_API_KEY || '').trim();
-        const cfg = db.site_config[0]?.config;
-        const faqs = db.faq_entries.filter((f) => f.active).slice(0, 50);
-        const kb = db.chatbot_knowledge.filter((k) => k.active).slice(0, 100);
-        const fallback =
-          settingsRow.fallback_message ||
-          'দুঃখিত, এই তথ্যটি বর্তমানে আমাদের কাছে উপলব্ধ নেই। সঠিক তথ্যের জন্য অনুগ্রহ করে মন্দিরের প্রশাসনের সঙ্গে যোগাযোগ করুন।';
 
-        const matchTempleKnowledge = (): string => {
-          const qLower = question.toLowerCase();
-          let matched = '';
-          const tokens = qLower
-            .replace(/[?.,!।]/g, ' ')
-            .split(/\s+/)
-            .filter((w) => w.length >= 2 && !['the', 'is', 'are', 'to', 'how', 'can', 'for', 'and', 'what', 'when'].includes(w));
+        // Fast-path & offline path for deterministic greeting/casual or verified temple FAQ without burning Gemini quota when absent
+        const offlineMatched = matchVerifiedTempleKnowledge({
+          question,
+          config: cfg,
+          faqs,
+          knowledge: kb,
+          contactEmail: contactInfo.email,
+          contactPhone: contactInfo.phone,
+          botName: settingsRow.bot_name || 'HELPER OF BURUKALIMATA',
+          todayPanjikaSummary,
+        });
 
-          let bestScore = 0;
-          for (const f of faqs) {
-            const hay = f.question.toLowerCase();
-            let score = tokens.reduce((acc, t) => acc + (hay.includes(t) ? 2 : 0), 0);
-            if (qLower.includes('hour') && hay.includes('timing')) score += 3;
-            if ((qLower.includes('reach') || qLower.includes('where') || qLower.includes('location') || qLower.includes('কোথায়')) && (hay.includes('located') || hay.includes('where'))) score += 3;
-            if ((qLower.includes('kali puja') || qLower.includes('amavasya') || qLower.includes('date')) && (hay.includes('kali puja') || hay.includes('amavasya'))) score += 3;
-            if (score > bestScore) {
-              bestScore = score;
-              matched = f.answer;
-            }
-          }
-
-          for (const k of kb) {
-            const hay = `${k.title} ${k.keywords || ''} ${k.content}`.toLowerCase();
-            const score = tokens.reduce((acc, t) => acc + (hay.includes(t) ? 2 : 0), 0);
-            if (score > bestScore) {
-              bestScore = score;
-              matched = k.content;
-            }
-          }
-
-          if (!matched || bestScore < 2) {
-            if (/hour|time|timing|open|close|aarti|সময়|কখন|খোলা|বন্ধ|আরতি/.test(qLower)) {
-              matched = `The temple is open daily from ${cfg?.templeHours?.open ?? '5:00 AM'} to ${cfg?.templeHours?.close ?? '9:00 PM'}. ${cfg?.templeHours?.note ?? ''}`.trim();
-            } else if (/reach|location|address|where|map|direction|station|jiaganj|কোথায়|ঠিকানা|কিভাবে/.test(qLower)) {
-              matched = `Shri Shri Buri Kali Mata Temple is located at ${cfg?.address ?? 'Jiaganj, Murshidabad, West Bengal 742123'} on the eastern bank of the Bhagirathi river near Jiaganj railway station.`;
-            } else if (/kali puja|amavasya|date|festival|পূজা|কালী|অমাবস্যা|তারিখ/.test(qLower)) {
-              const amavInfo = cfg?.amavasya?.date ? ` Next Amavasya puja: ${cfg.amavasya.date}${cfg.amavasya.time ? ` at ${cfg.amavasya.time}` : ''}.` : '';
-              matched = `${cfg?.pujaLabel ?? 'Kali Puja 2026'} is scheduled for 8 November 2026 (${cfg?.pujaAt ?? '2026-11-08T23:44'}).${amavInfo}`;
-            } else if (/contact|email|phone|committee|mail|যোগাযোগ|ইমেইল|ফোন/.test(qLower)) {
-              const contactEmail = settingsRow.contact_email || cfg?.email || 'burikalimata2026@gmail.com';
-              const contactPhone = settingsRow.contact_phone || cfg?.phone;
-              matched = `You can reach the temple committee at ${contactEmail}${contactPhone ? ` or ${contactPhone}` : ''}.`;
-            } else if (/priest|purohit|পুরোহিত/.test(qLower)) {
-              matched = `Main priest: ${cfg?.priest ?? 'Rabindra Nath Chakroborty (Robi)'}. Assistant priest: ${cfg?.assistant ?? 'Arnab Adhikari (Roni)'}.`;
-            }
-          }
-          return matched;
-        };
+        // For pure short greetings/casual messages, return a warm Bengali conversational reply immediately (saves API quota & prevents any irrelevant temple/priest dump)
+        if ((intent === 'greeting' || intent === 'casual') && offlineMatched && settingsRow.language !== 'en' && settingsRow.language !== 'hi') {
+          db.chat_messages.unshift({
+            id: crypto.randomUUID(),
+            session_id: sessionId,
+            role: 'bot',
+            content: offlineMatched,
+            has_image: false,
+            created_at: new Date().toISOString(),
+          });
+          if (db.chat_messages.length > 500) db.chat_messages.length = 500;
+          saveDb(db);
+          res.json({ reply: offlineMatched, fallback: false, intent, contact: contactInfo });
+          return;
+        }
 
         if (!apiKey) {
-          const matched = matchTempleKnowledge();
-          const finalReply = matched || fallback;
-          const isFallback = !matched;
+          if (intent === 'general_knowledge') {
+            const noAiMsg =
+              'দুঃখিত, সাধারণ জ্ঞান ও বিস্তৃত প্রশ্নের উত্তর দিতে অ্যাডমিন প্যানেলে AI (Gemini) সার্ভিস সক্রিয় করা প্রয়োজন। তবে মন্দিরের সময়সূচি, পঞ্জিকা বা পূজা সংক্রান্ত যেকোনো প্রশ্ন আমাকে করতে পারেন!';
+            db.chat_messages.unshift({
+              id: crypto.randomUUID(),
+              session_id: sessionId,
+              role: 'bot',
+              content: noAiMsg,
+              has_image: false,
+              created_at: new Date().toISOString(),
+            });
+            if (db.chat_messages.length > 500) db.chat_messages.length = 500;
+            saveDb(db);
+            res.json({ reply: noAiMsg, fallback: true, intent, contact: contactInfo });
+            return;
+          }
+          const finalReply = offlineMatched || fallback;
+          const isFallback = !offlineMatched;
           db.chat_messages.unshift({
             id: crypto.randomUUID(),
             session_id: sessionId,
@@ -741,84 +769,88 @@ export async function createServer() {
           });
           if (db.chat_messages.length > 500) db.chat_messages.length = 500;
           saveDb(db);
-          res.json({
-            reply: finalReply,
-            fallback: isFallback,
-            contact: { email: settingsRow.contact_email || cfg?.email || '', phone: settingsRow.contact_phone || cfg?.phone || '' },
+          res.json({ reply: finalReply, fallback: isFallback, intent, contact: contactInfo });
+          return;
+        }
+
+        // Per-session & IP rate-limit protection BEFORE calling Gemini
+        const throttleKey = `chat:${sessionId}:${clientIp}`;
+        const throttle = checkAndRecordThrottle(throttleKey, {
+          windowMs: 20_000,
+          maxRequests: 8,
+          minSpacingMs: 500,
+        });
+        if (!throttle.allowed) {
+          saveDb(db);
+          res.status(429).json({
+            error: 'দুঃখিত, খুব দ্রুত একাধিক বার্তা পাঠানো হয়েছে। অনুগ্রহ করে কয়েক সেকেন্ড অপেক্ষা করে আবার চেষ্টা করুন।',
+            retryAfterMs: throttle.retryAfterMs,
+            intent,
+            contact: contactInfo,
           });
           return;
         }
 
-        const langRule =
-          settingsRow.language === 'auto'
-            ? 'Reply in the same language the visitor used (Bengali, Hindi, or English).'
-            : `Always reply in ${settingsRow.language === 'bn' ? 'Bengali' : settingsRow.language === 'hi' ? 'Hindi' : 'English'}.`;
+        const systemInstruction = buildChatbotSystemInstruction({
+          botName: settingsRow.bot_name || 'HELPER OF BURUKALIMATA',
+          language: settingsRow.language || 'bn',
+          intent,
+          config: cfg,
+          templeHours: db.temple_hours,
+          specialHours: db.temple_special_hours,
+          faqs,
+          knowledge: kb,
+          todayPanjikaSummary,
+        });
 
-        const websiteFacts = [
-          `Temple open hours: ${cfg?.templeHours?.open ?? 'not listed'} to ${cfg?.templeHours?.close ?? 'not listed'} daily. ${cfg?.templeHours?.note ?? ''}`,
-          `Address: ${cfg?.address ?? 'Jiaganj, Murshidabad, West Bengal 742123'}.`,
-          `Contact email: ${cfg?.email ?? 'not listed'}.`,
-          `Phone: ${cfg?.phone || 'not listed'}.`,
-          `Main priest: ${cfg?.priest ?? 'not listed'}; assistant priest: ${cfg?.assistant ?? 'not listed'}.`,
-          `Current notice: ${cfg?.notice || 'none'}.`,
-          `Kali Puja 2026: ${cfg?.pujaLabel ?? 'Kali Puja 2026'} at ${cfg?.pujaAt ?? '2026-11-08T23:44'}.`,
-          cfg?.amavasya?.date
-            ? `Next Amavasya puja: ${cfg.amavasya.date}${cfg.amavasya.time ? ` at ${cfg.amavasya.time}` : ''}. ${cfg.amavasya.note || ''}`
-            : 'Amavasya puja is held every new-moon day.',
-          `Facebook: ${cfg?.social?.facebook || 'not listed'}; Instagram: ${cfg?.social?.instagram || 'not listed'}; YouTube: ${cfg?.social?.youtube || 'not listed'}.`,
-        ];
-
-        const systemInstruction = `You are "${settingsRow.bot_name || 'HELPER'}", the respectful devotional assistant for the Shri Shri Buri Kali Mata temple in Jiaganj, Murshidabad, West Bengal.
-
-RULES:
-- Answer ONLY from the verified information below. Never invent facts, dates, phone numbers, or religious claims.
-- Be warm, respectful, and concise (2-5 sentences).
-- ${langRule}
-- If the verified information does not contain the answer, reply with EXACTLY this fallback and nothing else: ${JSON.stringify(fallback)}
-
-VERIFIED WEBSITE INFORMATION (live):
-${websiteFacts.map((f) => `- ${f}`).join('\n')}
-
-ADMIN FAQS:
-${faqs.length ? faqs.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join('\n') : '- (none)'}
-
-ADMIN KNOWLEDGE BASE:
-${kb.length ? kb.map((k) => `- [${k.title}] ${k.content}${k.keywords ? ` (topics: ${k.keywords})` : ''}`).join('\n') : '- (none)'}`;
-
-        const ai = new GoogleGenAI({ apiKey });
-        const contents = [
-          ...history.map((turn) => ({
-            role: turn.role === 'bot' ? ('model' as const) : ('user' as const),
-            parts: [{ text: turn.content }],
-          })),
-          { role: 'user' as const, parts: [{ text: question }] },
-        ];
-
+        const dedupeKey = `ask:${sessionId}:${intent}:${question.toLowerCase()}`;
         let reply = '';
-        let aiFailed = false;
+        let aiError: unknown = null;
+
         try {
-          const response = await ai.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents,
-            config: {
+          reply = await dedupeInFlight(dedupeKey, () =>
+            generateChatReplyWithRetry({
+              apiKey,
+              history,
               systemInstruction,
-              temperature: 0.3,
-              maxOutputTokens: 400,
-            },
-          });
-          reply = (response.text || '').trim();
-        } catch {
-          aiFailed = true;
+              question,
+            })
+          );
+        } catch (err) {
+          aiError = err;
           reply = '';
         }
 
-        if (!reply || aiFailed) {
-          reply = matchTempleKnowledge();
+        if (!reply && aiError) {
+          // For temple intents we can still fall back cleanly to verified offline knowledge if Gemini isn't responding,
+          // UNLESS it's a rate limit error which we report clearly if general_knowledge or no verified match exists.
+          const mapped = mapAiErrorMessage(aiError);
+          if ((intent === 'temple' || intent === 'website') && offlineMatched && mapped.status !== 429) {
+            reply = offlineMatched;
+          } else if (mapped.status === 429) {
+            saveDb(db);
+            res.status(429).json({
+              error: mapped.message,
+              intent,
+              contact: contactInfo,
+            });
+            return;
+          } else {
+            saveDb(db);
+            res.status(mapped.status).json({
+              error: mapped.message,
+              intent,
+              contact: contactInfo,
+            });
+            return;
+          }
         }
 
-        const isFallback = !reply || reply.includes(fallback.slice(0, 30));
-        if (isFallback) reply = fallback;
+        if (!reply) {
+          reply = offlineMatched || fallback;
+        }
 
+        const isFallback = reply.includes(fallback.slice(0, 30));
         db.chat_messages.unshift({
           id: crypto.randomUUID(),
           session_id: sessionId,
@@ -833,7 +865,8 @@ ${kb.length ? kb.map((k) => `- [${k.title}] ${k.content}${k.keywords ? ` (topics
         res.json({
           reply,
           fallback: isFallback,
-          contact: { email: settingsRow.contact_email || cfg?.email || '', phone: settingsRow.contact_phone || cfg?.phone || '' },
+          intent,
+          contact: contactInfo,
         });
         return;
       }
@@ -842,6 +875,559 @@ ${kb.length ? kb.map((k) => `- [${k.title}] ${k.content}${k.keywords ? ` (topics
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Internal server error' });
     }
+  });
+
+  // ─── Admin-Only Global Background Music (BGM) APIs ──────────────────────────
+  function getEffectiveBgmConfig(db: DbState) {
+    const base = JSON.parse(JSON.stringify(DEFAULT_CONFIG.bgm!));
+    const current = db.site_config[0]?.config?.bgm;
+    if (current) {
+      if (typeof current.enabled === 'boolean') base.enabled = current.enabled;
+      if (current.playbackState === 'playing' || current.playbackState === 'paused') base.playbackState = current.playbackState;
+      if (typeof current.muted === 'boolean') base.muted = current.muted;
+      if (typeof current.loop === 'boolean') base.loop = current.loop;
+      if (typeof current.autoPlay === 'boolean') base.autoPlay = current.autoPlay;
+      if (typeof current.volume === 'number') base.volume = Math.max(0, Math.min(1, current.volume));
+      if (current.activeTrackId) base.activeTrackId = current.activeTrackId;
+      if (current.title) base.title = current.title;
+      if (current.url) base.url = current.url;
+      if (Array.isArray(current.tracks) && current.tracks.length > 0) base.tracks = current.tracks;
+    }
+    return base;
+  }
+
+  app.get('/api/bgm/state', (_req, res) => {
+    const db = loadDb();
+    res.json({ bgm: getEffectiveBgmConfig(db) });
+  });
+
+  app.get('/api/bgm/custom', (_req, res) => {
+    const db = loadDb();
+    const list = db.custom_bgm.map(({ data_base64: _b64, ...meta }) => ({
+      ...meta,
+      url: `/api/bgm/file/${meta.id}`,
+    }));
+    res.json({ tracks: list });
+  });
+
+  app.get('/api/bgm/file/:id', (req, res) => {
+    const db = loadDb();
+    const rec = db.custom_bgm.find((c) => c.id === req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Audio track not found' });
+      return;
+    }
+    const buf = Buffer.from(rec.data_base64, 'base64');
+    res.setHeader('Content-Type', rec.mime_type || 'audio/mpeg');
+    res.setHeader('Content-Length', String(buf.length));
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buf);
+  });
+
+  app.post('/api/bgm/control', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const check = isAuthorizedAdmin(db, auth.profile);
+    if (!check.authorized) {
+      res.status(403).json({ error: 'Only administrators can control website background music.' });
+      return;
+    }
+
+    const bgm = getEffectiveBgmConfig(db);
+    const body = req.body || {};
+
+    if (typeof body.enabled === 'boolean') bgm.enabled = body.enabled;
+    if (body.playbackState === 'playing' || body.playbackState === 'paused') {
+      bgm.playbackState = body.playbackState;
+    }
+    if (typeof body.muted === 'boolean') bgm.muted = body.muted;
+    if (typeof body.loop === 'boolean') bgm.loop = body.loop;
+    if (typeof body.autoPlay === 'boolean') bgm.autoPlay = body.autoPlay;
+    if (typeof body.volume === 'number' && Number.isFinite(body.volume)) {
+      bgm.volume = Math.max(0, Math.min(1, body.volume));
+    }
+
+    if (Array.isArray(body.tracks) && body.tracks.length > 0) {
+      bgm.tracks = body.tracks
+        .filter((t: unknown): t is { id: string; title: string; url: string; source?: 'preset' | 'custom' | 'url'; mimeType?: string } => {
+          const item = t as Record<string, unknown>;
+          return Boolean(item && typeof item.id === 'string' && typeof item.url === 'string' && safeAudioUrl(item.url));
+        })
+        .map((t: { id: string; title: string; url: string; source?: 'preset' | 'custom' | 'url'; mimeType?: string }) => ({
+          id: t.id,
+          title: String(t.title || 'Temple BGM').slice(0, 120),
+          url: safeAudioUrl(t.url),
+          source: t.source || 'url',
+          mimeType: t.mimeType,
+        }));
+    }
+
+    if (typeof body.activeTrackId === 'string' && body.activeTrackId.trim()) {
+      const found = bgm.tracks.find((t: { id: string }) => t.id === body.activeTrackId);
+      if (found) {
+        bgm.activeTrackId = found.id;
+        bgm.title = found.title;
+        bgm.url = found.url;
+      }
+    }
+    if (typeof body.title === 'string' && body.title.trim()) {
+      bgm.title = body.title.trim().slice(0, 120);
+    }
+    if (typeof body.url === 'string' && safeAudioUrl(body.url)) {
+      bgm.url = safeAudioUrl(body.url);
+    }
+
+    if (!db.site_config[0]) {
+      db.site_config.push({ id: 1, config: { ...DEFAULT_CONFIG, bgm } });
+    } else {
+      db.site_config[0].config = { ...db.site_config[0].config, bgm };
+    }
+
+    logAdminActivity(db, auth.email, 'Updated Global BGM', `${bgm.title} (${bgm.enabled ? bgm.playbackState : 'disabled'}, ${Math.round(bgm.volume * 100)}%)`);
+    saveDb(db);
+    broadcastRealtime('site_config', 'UPDATE', db.site_config[0]);
+    res.json({ success: true, bgm });
+  });
+
+  app.post('/api/bgm/upload', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Only administrators can upload BGM files.' });
+      return;
+    }
+
+    const title = String(req.body?.title || '').trim().slice(0, 120);
+    const fileName = String(req.body?.fileName || 'custom-bgm.mp3').trim().slice(0, 140);
+    const mimeType = String(req.body?.mimeType || 'audio/mpeg').trim();
+    const dataUrl = String(req.body?.dataBase64 || '').trim();
+    const activateNow = Boolean(req.body?.activateNow);
+
+    const allowedMimes = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/aac', 'audio/webm']);
+    const normalizedMime = mimeType.split(';')[0].toLowerCase();
+    if (!allowedMimes.has(normalizedMime)) {
+      res.status(400).json({ error: 'Unsupported audio format. Please upload MP3, WAV, OGG, or M4A audio.' });
+      return;
+    }
+
+    const b64 = dataUrl.includes('base64,') ? dataUrl.split('base64,')[1] : dataUrl;
+    if (!b64) {
+      res.status(400).json({ error: 'Audio data is missing.' });
+      return;
+    }
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
+      res.status(400).json({ error: 'Audio file must be smaller than 8 MB.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const id = `custom-${crypto.randomUUID().slice(0, 8)}`;
+    const trackTitle = title || fileName.replace(/\.[^.]+$/, '') || 'Custom Temple Audio';
+
+    db.custom_bgm.unshift({
+      id,
+      title: trackTitle,
+      mime_type: normalizedMime,
+      file_name: fileName,
+      size_bytes: buf.length,
+      data_base64: b64,
+      uploaded_by: auth.email,
+      created_at: now,
+      updated_at: now,
+    });
+
+    const bgm = getEffectiveBgmConfig(db);
+    const trackUrl = `/api/bgm/file/${id}`;
+    bgm.tracks.push({ id, title: trackTitle, url: trackUrl, source: 'custom', mimeType: normalizedMime });
+    if (activateNow) {
+      bgm.activeTrackId = id;
+      bgm.title = trackTitle;
+      bgm.url = trackUrl;
+    }
+    db.site_config[0].config = { ...db.site_config[0].config, bgm };
+
+    logAdminActivity(db, auth.email, 'Uploaded BGM track', `${trackTitle} (${Math.round(buf.length / 1024)} KB)`);
+    saveDb(db);
+    broadcastRealtime('site_config', 'UPDATE', db.site_config[0]);
+    res.json({ success: true, track: { id, title: trackTitle, url: trackUrl, source: 'custom', mimeType: normalizedMime }, bgm });
+  });
+
+  app.post('/api/bgm/replace/:id', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Only administrators can replace BGM tracks.' });
+      return;
+    }
+
+    const trackId = req.params.id;
+    const title = String(req.body?.title || '').trim().slice(0, 120);
+    const fileName = String(req.body?.fileName || 'replaced-bgm.mp3').trim().slice(0, 140);
+    const mimeType = String(req.body?.mimeType || 'audio/mpeg').trim().split(';')[0].toLowerCase();
+    const dataUrl = String(req.body?.dataBase64 || '').trim();
+    const b64 = dataUrl.includes('base64,') ? dataUrl.split('base64,')[1] : dataUrl;
+    if (!b64) {
+      res.status(400).json({ error: 'Audio data is missing.' });
+      return;
+    }
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
+      res.status(400).json({ error: 'Audio file must be smaller than 8 MB.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const bgm = getEffectiveBgmConfig(db);
+    const existingCustom = db.custom_bgm.find((c) => c.id === trackId);
+    const existingTrack = bgm.tracks.find((t: { id: string }) => t.id === trackId);
+
+    const newTitle = title || existingTrack?.title || fileName.replace(/\.[^.]+$/, '');
+    const customId = existingCustom ? existingCustom.id : `custom-${trackId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    const newUrl = `/api/bgm/file/${customId}`;
+
+    if (existingCustom) {
+      existingCustom.title = newTitle;
+      existingCustom.mime_type = mimeType;
+      existingCustom.file_name = fileName;
+      existingCustom.size_bytes = buf.length;
+      existingCustom.data_base64 = b64;
+      existingCustom.updated_at = now;
+    } else {
+      db.custom_bgm.unshift({
+        id: customId,
+        title: newTitle,
+        mime_type: mimeType,
+        file_name: fileName,
+        size_bytes: buf.length,
+        data_base64: b64,
+        uploaded_by: auth.email,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    bgm.tracks = bgm.tracks.map((t: { id: string; title: string; url: string; source?: string; mimeType?: string }) =>
+      t.id === trackId ? { ...t, title: newTitle, url: newUrl, mimeType } : t
+    );
+    if (bgm.activeTrackId === trackId) {
+      bgm.title = newTitle;
+      bgm.url = newUrl;
+    }
+    db.site_config[0].config = { ...db.site_config[0].config, bgm };
+
+    logAdminActivity(db, auth.email, 'Replaced BGM track', newTitle);
+    saveDb(db);
+    broadcastRealtime('site_config', 'UPDATE', db.site_config[0]);
+    res.json({ success: true, bgm });
+  });
+
+  app.delete('/api/bgm/file/:id', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Only administrators can delete BGM tracks.' });
+      return;
+    }
+
+    const trackId = req.params.id;
+    const bgm = getEffectiveBgmConfig(db);
+    if (bgm.tracks.length <= 1) {
+      res.status(400).json({ error: 'At least one BGM track must remain available.' });
+      return;
+    }
+
+    const idx = db.custom_bgm.findIndex((c) => c.id === trackId);
+    if (idx >= 0) db.custom_bgm.splice(idx, 1);
+
+    bgm.tracks = bgm.tracks.filter((t: { id: string }) => t.id !== trackId);
+    if (bgm.activeTrackId === trackId && bgm.tracks[0]) {
+      bgm.activeTrackId = bgm.tracks[0].id;
+      bgm.title = bgm.tracks[0].title;
+      bgm.url = bgm.tracks[0].url;
+    }
+    db.site_config[0].config = { ...db.site_config[0].config, bgm };
+
+    logAdminActivity(db, auth.email, 'Deleted BGM track', trackId);
+    saveDb(db);
+    broadcastRealtime('site_config', 'UPDATE', db.site_config[0]);
+    res.json({ success: true, bgm });
+  });
+
+  // ─── Smart Bangla Panjika & Astronomical Calendar APIs (IST) ─────────────────
+  app.get('/api/panjika/today', (_req, res) => {
+    const db = loadDb();
+    const ymd = getCurrentIstYmd();
+    const day = computePanjikaDay(ymd, db.temple_special_hours);
+    res.json({ day });
+  });
+
+  app.get('/api/panjika/day', (req, res) => {
+    const dateStr = String(req.query.date || getCurrentIstYmd()).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      res.status(400).json({ error: 'Invalid date parameter. Expected YYYY-MM-DD.' });
+      return;
+    }
+    const db = loadDb();
+    const day = computePanjikaDay(dateStr, db.temple_special_hours);
+    res.json({ day });
+  });
+
+  app.get('/api/panjika/month', (req, res) => {
+    const today = getCurrentIstYmd();
+    const year = Number(req.query.year || today.slice(0, 4));
+    const month = Number(req.query.month || today.slice(5, 7));
+    if (!Number.isInteger(year) || year < 1900 || year > 2150 || !Number.isInteger(month) || month < 1 || month > 12) {
+      res.status(400).json({ error: 'Invalid year or month parameter.' });
+      return;
+    }
+    const db = loadDb();
+    const days = getMonthDays(year, month, db.temple_special_hours);
+    res.json({ year, month, days });
+  });
+
+  app.get('/api/panjika/year', (req, res) => {
+    const today = getCurrentIstYmd();
+    const year = Number(req.query.year || today.slice(0, 4));
+    if (!Number.isInteger(year) || year < 1900 || year > 2150) {
+      res.status(400).json({ error: 'Invalid year parameter.' });
+      return;
+    }
+    const db = loadDb();
+    const months = getYearSummary(year, db.temple_special_hours);
+    res.json({ year, months });
+  });
+
+  app.get('/api/panjika/upcoming', (req, res) => {
+    const today = getCurrentIstYmd();
+    const daysAhead = Math.min(366, Math.max(1, Number(req.query.days || 180) || 180));
+    const db = loadDb();
+    const events = getUpcomingEvents(today, daysAhead, db.temple_special_hours);
+    res.json({ fromDate: today, daysAhead, events });
+  });
+
+  // ─── AI Website Brain Endpoints (Admin Only) ─────────────────────────────────
+  app.get('/api/ai-brain/status', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    res.json({
+      settings: db.ai_brain_settings,
+      issues: db.ai_brain_issues,
+      proposals: db.ai_brain_proposals,
+      history: db.ai_brain_history,
+      research: db.ai_brain_research,
+      health: db.ai_brain_health,
+      logs: db.ai_brain_logs,
+      notifications: db.admin_notifications.slice(0, 30),
+    });
+  });
+
+  app.post('/api/ai-brain/settings', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    if (typeof req.body?.autoScanEnabled === 'boolean') {
+      db.ai_brain_settings.autoScanEnabled = req.body.autoScanEnabled;
+    }
+    if (typeof req.body?.autoSafeFixEnabled === 'boolean') {
+      db.ai_brain_settings.autoSafeFixEnabled = req.body.autoSafeFixEnabled;
+    }
+    appendAiLog(db, 'info', 'AI Brain Settings Updated', `AutoScan=${db.ai_brain_settings.autoScanEnabled}, SafeAutoFix=${db.ai_brain_settings.autoSafeFixEnabled} (${auth.email})`);
+    logAdminActivity(db, auth.email, 'Updated AI Website Brain settings');
+    saveDb(db);
+    res.json({ success: true, settings: db.ai_brain_settings });
+  });
+
+  app.post('/api/ai-brain/scan', async (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const apiKey = (db.chatbot_settings[0]?.ai_credential || process.env.GEMINI_API_KEY || '').trim();
+    const result = await runWebsiteScan(db, apiKey, auth.email);
+    saveDb(db);
+    if (result.autoAppliedCount > 0 && db.site_config[0]) {
+      broadcastRealtime('site_config', 'UPDATE', db.site_config[0]);
+    }
+    res.json({ success: true, ...result, issues: db.ai_brain_issues, proposals: db.ai_brain_proposals, settings: db.ai_brain_settings });
+  });
+
+  app.post('/api/ai-brain/health', async (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const apiKey = (db.chatbot_settings[0]?.ai_credential || process.env.GEMINI_API_KEY || '').trim();
+    const health = await runWebsiteHealthCheck(db, PORT, apiKey);
+    saveDb(db);
+    res.json({ success: true, health });
+  });
+
+  app.post('/api/ai-brain/research', async (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const topic = String(req.body?.topic || '');
+    const apiKey = (db.chatbot_settings[0]?.ai_credential || process.env.GEMINI_API_KEY || '').trim();
+    const out = await runAiResearch(db, topic, apiKey, auth.email);
+    saveDb(db);
+    if (!out.ok) {
+      res.status(400).json({ error: out.error });
+      return;
+    }
+    res.json({ success: true, report: out.report, research: db.ai_brain_research });
+  });
+
+  app.post('/api/ai-brain/proposals/:id/approve', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const proposal = db.ai_brain_proposals.find((p) => p.id === req.params.id);
+    if (!proposal) {
+      res.status(404).json({ error: 'Proposal not found.' });
+      return;
+    }
+    if (proposal.status !== 'pending') {
+      res.status(400).json({ error: 'Proposal has already been decided.' });
+      return;
+    }
+    const result = applyProposalChange(db, proposal, auth.email, 'approved');
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    logAdminActivity(db, auth.email, 'Approved AI Brain proposal', proposal.title);
+    saveDb(db);
+    if (proposal.targetType === 'site_config' && db.site_config[0]) {
+      broadcastRealtime('site_config', 'UPDATE', db.site_config[0]);
+    } else if (proposal.targetType === 'faq_entry') {
+      const row = db.faq_entries.find((f) => f.id === proposal.targetId);
+      if (row) broadcastRealtime('faq_entries', 'UPDATE', row);
+    } else if (proposal.targetType === 'website_section') {
+      const row = db.website_sections.find((s) => s.id === proposal.targetId);
+      if (row) broadcastRealtime('website_sections', 'UPDATE', row);
+    } else if (proposal.targetType === 'chatbot_knowledge') {
+      const row = db.chatbot_knowledge.find((k) => k.id === proposal.targetId);
+      if (row) broadcastRealtime('chatbot_knowledge', 'UPDATE', row);
+    }
+    res.json({ success: true, proposal, historyEntry: result.historyEntry });
+  });
+
+  app.post('/api/ai-brain/proposals/:id/reject', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const proposal = db.ai_brain_proposals.find((p) => p.id === req.params.id);
+    if (!proposal) {
+      res.status(404).json({ error: 'Proposal not found.' });
+      return;
+    }
+    proposal.status = 'rejected';
+    proposal.decidedAt = new Date().toISOString();
+    proposal.decidedBy = auth.email;
+    appendAiLog(db, 'info', 'Proposal Rejected', `${proposal.title} (${auth.email})`);
+    logAdminActivity(db, auth.email, 'Rejected AI Brain proposal', proposal.title);
+    saveDb(db);
+    res.json({ success: true, proposal });
+  });
+
+  app.post('/api/ai-brain/rollback/:historyId', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const entry = db.ai_brain_history.find((h) => h.id === req.params.historyId);
+    const out = rollbackHistoryChange(db, req.params.historyId, auth.email);
+    if (!out.ok) {
+      res.status(400).json({ error: out.error });
+      return;
+    }
+    logAdminActivity(db, auth.email, 'Rolled back AI Brain change', entry?.title || req.params.historyId);
+    saveDb(db);
+    if (entry?.targetType === 'site_config' && db.site_config[0]) {
+      broadcastRealtime('site_config', 'UPDATE', db.site_config[0]);
+    } else if (entry?.targetType === 'faq_entry') {
+      const row = db.faq_entries.find((f) => f.id === entry.targetId);
+      if (row) broadcastRealtime('faq_entries', 'UPDATE', row);
+    } else if (entry?.targetType === 'website_section') {
+      const row = db.website_sections.find((s) => s.id === entry.targetId);
+      if (row) broadcastRealtime('website_sections', 'UPDATE', row);
+    } else if (entry?.targetType === 'chatbot_knowledge') {
+      const row = db.chatbot_knowledge.find((k) => k.id === entry.targetId);
+      if (row) broadcastRealtime('chatbot_knowledge', 'UPDATE', row);
+    }
+    res.json({ success: true, history: db.ai_brain_history, proposals: db.ai_brain_proposals });
   });
 
   app.post('/api/functions/social-sync', async (req, res) => {
@@ -987,7 +1573,12 @@ ${kb.length ? kb.map((k) => `- [${k.title}] ${k.content}${k.keywords ? ` (topics
       res.status(404).json({ error: 'Unknown table' });
       return;
     }
-    if (table === 'admin_accounts' || table === 'social_api_settings') {
+    if (
+      table === 'admin_accounts' ||
+      table === 'social_api_settings' ||
+      table === 'custom_bgm' ||
+      table.startsWith('ai_brain_')
+    ) {
       res.status(403).json({ error: 'Direct client access to this table is forbidden.' });
       return;
     }
@@ -1243,6 +1834,27 @@ ${kb.length ? kb.map((k) => `- [${k.title}] ${k.content}${k.keywords ? ` (topics
       }
     });
   }
+
+  // Background 24-hour Smart Panjika & AI Brain Scheduler
+  const runDailyAutomation = async () => {
+    try {
+      const db = loadDb();
+      const todayYmd = getCurrentIstYmd();
+      computePanjikaDay(todayYmd, db.temple_special_hours);
+      appendAiLog(db, 'info', 'Daily Panjika Refresh', `Smart Panjika verified for ${todayYmd} (IST).`);
+      if (db.ai_brain_settings.autoScanEnabled) {
+        const apiKey = (db.chatbot_settings[0]?.ai_credential || process.env.GEMINI_API_KEY || '').trim();
+        await runWebsiteScan(db, apiKey, 'ai-brain@scheduler');
+      }
+      saveDb(db);
+    } catch {
+      // Keep scheduler resilient
+    }
+  };
+  const dailyTimer = setInterval(() => {
+    void runDailyAutomation();
+  }, 24 * 60 * 60 * 1000);
+  dailyTimer.unref?.();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Shri Shri Buri Kali Mata server running on http://0.0.0.0:${PORT}`);

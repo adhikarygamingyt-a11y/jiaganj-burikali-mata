@@ -21,6 +21,9 @@ export default defineConfig(() => {
           'maskable-512.png',
           '1791452453929.png',
           'maa-kali-idol.jpg',
+          'audio/temple-bgm.mp3',
+          'audio/kali-meditation-bgm.mp3',
+          'audio/aarti-chimes-bgm.mp3',
         ],
         manifest: {
           id: '/',
@@ -71,6 +74,13 @@ export default defineConfig(() => {
           ],
           shortcuts: [
             {
+              name: 'Smart Bangla Panjika',
+              short_name: 'Panjika',
+              description: 'Daily Tithi, Nakshatra, and temple festivals',
+              url: '/panjika',
+              icons: [{ src: '/icon-192.png', sizes: '192x192' }],
+            },
+            {
               name: 'Temple Hours',
               short_name: 'Hours',
               description: "View today's temple opening and closing times",
@@ -87,7 +97,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2,mp3}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [

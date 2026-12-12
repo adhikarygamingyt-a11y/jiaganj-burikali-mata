@@ -1,3 +1,11 @@
+export interface BgmTrack {
+  id: string;
+  title: string;
+  url: string;
+  source?: 'preset' | 'custom' | 'url';
+  mimeType?: string;
+}
+
 export interface SiteConfig {
   notice: string;
   lead: string;
@@ -22,6 +30,18 @@ export interface SiteConfig {
   videos: { title: string; url: string }[];
   about: string;
   templeHours: { open: string; close: string; note: string };
+  bgm?: {
+    enabled: boolean;
+    playbackState: 'playing' | 'paused';
+    muted: boolean;
+    loop: boolean;
+    volume: number;
+    autoPlay: boolean;
+    activeTrackId: string;
+    title: string;
+    url: string;
+    tracks: BgmTrack[];
+  };
 }
 
 export interface GalleryItem {
@@ -162,6 +182,40 @@ export const DEFAULT_CONFIG: SiteConfig = {
   },
   about:
     'শ্রী শ্রী বুড়ি কালী মাতা জিয়াগঞ্জের ভক্তদের হৃদয়ের মা। বছরের পর বছর এখানে মায়ের কাছে প্রার্থনা, আরতি আর উৎসবে মানুষ একসঙ্গে মিলিত হন।\n\nShri Shri Buri Kali Mata is the Mother worshipped by devotees of Jiaganj in Murshidabad. Families come to offer flowers, light lamps and join the aarti, and the whole town gathers for the great night of Kali Puja.\n\nKali, the dark Mother, is worshipped as the one who removes fear and ignorance. Red hibiscus, sweets and lamps are the traditional offerings, and the main worship takes place at midnight on the new moon of Kartik.',
+  bgm: {
+    enabled: true,
+    playbackState: 'playing',
+    muted: false,
+    loop: true,
+    volume: 0.45,
+    autoPlay: true,
+    activeTrackId: 'preset-temple',
+    title: 'শান্তিপূর্ণ মন্দির আরতি ও তানপুরা (Peaceful Temple Drone)',
+    url: '/audio/temple-bgm.mp3',
+    tracks: [
+      {
+        id: 'preset-temple',
+        title: 'শান্তিপূর্ণ মন্দির আরতি ও তানপুরা (Peaceful Temple Drone)',
+        url: '/audio/temple-bgm.mp3',
+        source: 'preset',
+        mimeType: 'audio/mpeg',
+      },
+      {
+        id: 'preset-kali',
+        title: 'মা কালীর ধ্যান ও ভক্তি সুর (Maa Kali Meditation)',
+        url: '/audio/kali-meditation-bgm.mp3',
+        source: 'preset',
+        mimeType: 'audio/mpeg',
+      },
+      {
+        id: 'preset-aarti',
+        title: 'প্রভাতী শঙ্খ ও আরতি ঘণ্টা (Morning Aarti Chimes)',
+        url: '/audio/aarti-chimes-bgm.mp3',
+        source: 'preset',
+        mimeType: 'audio/mpeg',
+      },
+    ],
+  },
 };
 
 export function mergeConfig(base: SiteConfig, over: Partial<SiteConfig>): SiteConfig {
@@ -199,7 +253,35 @@ export function mergeConfig(base: SiteConfig, over: Partial<SiteConfig>): SiteCo
   if (Array.isArray(over.videos)) {
     o.videos = over.videos.filter((v) => v && typeof v.url === 'string');
   }
+  if (over.bgm && typeof over.bgm === 'object' && o.bgm) {
+    if (typeof over.bgm.enabled === 'boolean') o.bgm.enabled = over.bgm.enabled;
+    if (over.bgm.playbackState === 'playing' || over.bgm.playbackState === 'paused') {
+      o.bgm.playbackState = over.bgm.playbackState;
+    }
+    if (typeof over.bgm.muted === 'boolean') o.bgm.muted = over.bgm.muted;
+    if (typeof over.bgm.loop === 'boolean') o.bgm.loop = over.bgm.loop;
+    if (typeof over.bgm.autoPlay === 'boolean') o.bgm.autoPlay = over.bgm.autoPlay;
+    if (typeof over.bgm.volume === 'number' && Number.isFinite(over.bgm.volume)) {
+      o.bgm.volume = Math.max(0, Math.min(1, over.bgm.volume));
+    }
+    if (typeof over.bgm.activeTrackId === 'string' && over.bgm.activeTrackId.trim()) {
+      o.bgm.activeTrackId = over.bgm.activeTrackId;
+    }
+    if (typeof over.bgm.title === 'string') o.bgm.title = over.bgm.title;
+    if (typeof over.bgm.url === 'string' && over.bgm.url.trim()) o.bgm.url = over.bgm.url;
+    if (Array.isArray(over.bgm.tracks) && over.bgm.tracks.length > 0) {
+      o.bgm.tracks = over.bgm.tracks.filter((t) => t && typeof t.id === 'string' && typeof t.url === 'string');
+    }
+  }
   return o;
+}
+
+export function safeAudioUrl(u: string): string {
+  const s = (u || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/audio/') || s.startsWith('/api/bgm/file/')) return s;
+  if (s.startsWith('data:audio/')) return s;
+  return safeUrl(s);
 }
 
 export function safeUrl(u: string): string {

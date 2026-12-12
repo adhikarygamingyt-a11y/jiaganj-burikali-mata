@@ -2,6 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DEFAULT_CONFIG, type SiteConfig, type GalleryItem, type FeedbackEntry } from '../src/lib/constants';
+import type {
+  AiBrainHealthCheck,
+  AiBrainHistoryEntry,
+  AiBrainIssue,
+  AiBrainLog,
+  AiBrainProposal,
+  AiBrainResearchReport,
+  AiBrainSettings,
+} from './aiBrain';
 
 export interface DbProfile {
   id: string;
@@ -13,6 +22,18 @@ export interface DbProfile {
   created_at: string;
   last_login_at: string | null;
   password_hash?: string | null;
+}
+
+export interface CustomBgmRecord {
+  id: string;
+  title: string;
+  mime_type: string;
+  file_name: string;
+  size_bytes: number;
+  data_base64: string;
+  uploaded_by: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface DbState {
@@ -54,6 +75,14 @@ export interface DbState {
   admin_activity: { id: string; actor_email: string; action: string; detail: string | null; created_at: string }[];
   login_history: { id: string; user_id: string; device_type: string; browser: string; os: string; location: string; ip: string; logged_in_at: string }[];
   admin_notifications: { id: string; type: string; message: string; actor_id: string | null; target_id: string | null; read: boolean; created_at: string }[];
+  custom_bgm: CustomBgmRecord[];
+  ai_brain_settings: AiBrainSettings;
+  ai_brain_issues: AiBrainIssue[];
+  ai_brain_proposals: AiBrainProposal[];
+  ai_brain_history: AiBrainHistoryEntry[];
+  ai_brain_research: AiBrainResearchReport[];
+  ai_brain_health: AiBrainHealthCheck | null;
+  ai_brain_logs: AiBrainLog[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -170,13 +199,13 @@ function createInitialDb(): DbState {
       {
         id: 1,
         enabled: true,
-        bot_name: 'HELPER',
-        welcome_message: 'নমস্কার! শ্রী শ্রী বুড়ি কালী মাতা মন্দিরের সহায়ক-এ স্বাগতম। মন্দিরের সময়, পূজা বা ঠিকানা সম্পর্কে জিজ্ঞাসা করুন।',
+        bot_name: 'HELPER OF BURUKALIMATA',
+        welcome_message: 'নমস্কার! 😊 জিয়াগঞ্জ শ্রীশ্রী বুড়ি কালী মাতা ওয়েবসাইটের AI সহায়ক-এ আপনাকে স্বাগতম। সাধারণ জ্ঞান, পড়াশোনা বা মন্দিরের যেকোনো তথ্য বাংলায় জিজ্ঞাসা করুন!',
         fallback_message: 'দুঃখিত, এই তথ্যটি বর্তমানে আমাদের কাছে উপলব্ধ নেই। সঠিক তথ্যের জন্য অনুগ্রহ করে মন্দিরের প্রশাসনের সঙ্গে যোগাযোগ করুন।',
         contact_email: DEFAULT_CONFIG.email,
         contact_phone: '',
         accent_color: '#d6212d',
-        language: 'auto',
+        language: 'bn',
         allow_images: false,
         logo: '/1791452453929.png',
         logo_shape: 'circle',
@@ -208,6 +237,20 @@ function createInitialDb(): DbState {
     admin_activity: [],
     login_history: [],
     admin_notifications: [],
+    custom_bgm: [],
+    ai_brain_settings: {
+      autoScanEnabled: true,
+      autoSafeFixEnabled: false,
+      lastAutoScanAt: null,
+      lastScanStatus: null,
+      lastScanSummary: null,
+    },
+    ai_brain_issues: [],
+    ai_brain_proposals: [],
+    ai_brain_history: [],
+    ai_brain_research: [],
+    ai_brain_health: null,
+    ai_brain_logs: [],
   };
 }
 
@@ -221,6 +264,13 @@ export function loadDb(): DbState {
       const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as Partial<DbState>;
       const base = createInitialDb();
       cachedDb = { ...base, ...parsed };
+      if (!cachedDb.ai_brain_settings) cachedDb.ai_brain_settings = base.ai_brain_settings;
+      if (!Array.isArray(cachedDb.custom_bgm)) cachedDb.custom_bgm = [];
+      if (!Array.isArray(cachedDb.ai_brain_issues)) cachedDb.ai_brain_issues = [];
+      if (!Array.isArray(cachedDb.ai_brain_proposals)) cachedDb.ai_brain_proposals = [];
+      if (!Array.isArray(cachedDb.ai_brain_history)) cachedDb.ai_brain_history = [];
+      if (!Array.isArray(cachedDb.ai_brain_research)) cachedDb.ai_brain_research = [];
+      if (!Array.isArray(cachedDb.ai_brain_logs)) cachedDb.ai_brain_logs = [];
       return cachedDb;
     } catch {
       // Fall back to fresh DB if file was corrupted

@@ -44,6 +44,8 @@ export function HelperWidget() {
   const [sendError, setSendError] = useState('');
   const [suggestionsOpen, setSuggestionsOpen] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const inFlightRef = useRef(false);
+  const lastSubmitAtRef = useRef(0);
 
   useEffect(() => {
     const load = async () => {
@@ -114,14 +116,21 @@ export function HelperWidget() {
 
   const ask = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || typing) return;
+    const now = Date.now();
+    if (!trimmed || typing || inFlightRef.current || now - lastSubmitAtRef.current < 400) return;
+
+    inFlightRef.current = true;
+    lastSubmitAtRef.current = now;
     setMessages((prev) => [...prev, { from: 'visitor', text: trimmed }]);
     setInput('');
     setSuggestionsOpen(false);
     setTyping(true);
     setSendError('');
 
-    const history = messages.slice(-8).map((m) => ({ role: m.from, content: m.text }));
+    const history = messages.slice(-20).map((m) => ({
+      role: m.from === 'helper' ? 'model' : 'visitor',
+      content: m.text,
+    }));
 
     try {
       const resp = await invokeEdgeFunction<{ reply?: string; fallback?: boolean; error?: string }>(
@@ -135,12 +144,17 @@ export function HelperWidget() {
       );
       const body = resp.data;
       if (!resp.ok || !body?.reply) {
-        throw new Error(body?.error || 'The assistant is unavailable right now.');
+        throw new Error(body?.error || 'এই মুহূর্তে সহায়ক উত্তর দিতে পারছে না। একটু পরে আবার চেষ্টা করুন।');
       }
       setMessages((prev) => [...prev, { from: 'helper', text: String(body.reply), fallback: !!body.fallback }]);
-    } catch {
-      setSendError('Could not reach the assistant. Please try again in a moment.');
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'এই মুহূর্তে সহায়ক উত্তর দিতে পারছে না। অনুগ্রহ করে কিছুক্ষণ পরে চেষ্টা করুন।';
+      setSendError(message);
     } finally {
+      inFlightRef.current = false;
       setTyping(false);
     }
   };
@@ -171,8 +185,8 @@ export function HelperWidget() {
                 {botAvatar}
               </div>
               <div>
-                <b className="block text-sm">{settings?.bot_name || 'HELPER'}</b>
-                <span className="text-xs text-white/80">Temple knowledge bot · Online 24/7</span>
+                <b className="block text-sm">{settings?.bot_name || 'HELPER OF BURUKALIMATA'}</b>
+                <span className="text-xs text-white/80">মন্দির ও সাধারণ জ্ঞান AI সহায়ক · ২৪/৭ সক্রিয়</span>
               </div>
             </div>
             <button onClick={() => setOpen(false)} aria-label="Close chat" className="rounded-lg p-1 hover:bg-white/10">
@@ -184,11 +198,19 @@ export function HelperWidget() {
             {[welcome, ...messages].map((msg, i) => (
               <div
                 key={i}
-                className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                className={`max-w-[88%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                   msg.from === 'helper' ? 'self-start bg-orange-50 text-stone-700' : 'self-end bg-stone-900 text-white'
                 }`}
               >
-                {msg.text}
+                {msg.text.split(/(\*\*[^*]+\*\*)/g).map((part, idx) =>
+                  part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+                    <strong key={idx} className="font-semibold">
+                      {part.slice(2, -2)}
+                    </strong>
+                  ) : (
+                    <span key={idx}>{part.replace(/^\s*[*#]+\s+/gm, '• ')}</span>
+                  )
+                )}
                 {msg.from === 'helper' && msg.fallback && (settings?.contact_email || settings?.contact_phone || config.email) && (
                   <div className="mt-2.5 flex flex-wrap gap-2">
                     {(settings?.contact_email || config.email) && (
@@ -259,7 +281,7 @@ export function HelperWidget() {
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask anything about the temple…"
+              placeholder="যে কোনো প্রশ্ন করুন (বাংলা / English)…"
               className="min-w-0 flex-1 rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 outline-none focus:border-orange-500"
             />
             <button

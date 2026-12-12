@@ -11,6 +11,8 @@ import { AdminPanel } from '@/components/AdminPanel';
 import { OurOffice } from '@/components/OurOffice';
 import { SocialUpdates } from '@/components/SocialUpdates';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
+import { LiveClockBanner } from '@/components/LiveClockBanner';
+import { PanjikaSection } from '@/components/PanjikaSection';
 import { safeUrl, MAPQ, DEFAULT_CONFIG, parseVideoUrl } from '@/lib/constants';
 import type { SiteConfig } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
@@ -128,6 +130,7 @@ export default function App() {
             <span>Buri Kali Mata</span>
           </a>
           <div className="links">
+            <a href="#panjika">পঞ্জিকা</a>
             <a href="#about">পরিচয়</a>
             <a href="#visit">আসুন</a>
             <a href="#gallery">ছবি</a>
@@ -180,6 +183,12 @@ export default function App() {
             </div>
           </header>
 
+          {/* Live IST Clock & Today's Bangla Panjika Summary */}
+          <LiveClockBanner
+            variant="public"
+            onOpenPanjika={() => document.getElementById('panjika')?.scrollIntoView({ behavior: 'smooth' })}
+          />
+
           {/* Amavasya */}
           <AmavasyaCard config={config} />
 
@@ -215,6 +224,18 @@ export default function App() {
               </div>
             </div>
           )}
+
+          {/* Smart Bangla Panjika & Calendar */}
+          <section id="panjika">
+            <div className="head scroll-in">
+              <span className="eyebrow">Smart Bangla Panjika · জিয়াগঞ্জ</span>
+              <h2>আজকের বাংলা পঞ্জিকা ও ক্যালেন্ডার</h2>
+              <p>পশ্চিমবঙ্গ পঞ্জিকা ও জ্যোতির্বৈজ্ঞানিক নিয়ম অনুযায়ী প্রতিদিন স্বয়ংক্রিয়ভাবে আপডেট হওয়া বাংলা তারিখ, তিথি, নক্ষত্র, সূর্যোদয়-সূর্যাস্ত ও আসন্ন পূজার তালিকা।</p>
+            </div>
+            <div className="scroll-in">
+              <PanjikaSection compact />
+            </div>
+          </section>
 
           {/* About */}
           <section id="about">
@@ -451,6 +472,7 @@ export default function App() {
             <small>© 2026 Shri Shri Buri Kali Mata, Jiaganj, Murshidabad</small>
           </div>
           <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <a className="linkbtn" href="/panjika">Bangla Panjika</a>
             <a className="linkbtn" href="/hours">Temple hours</a>
             <a className="linkbtn" href={user && profile && ['admin', 'owner'].includes(profile.role) ? '/admin' : '/login'}>
               Admin panel

@@ -268,10 +268,10 @@ export function ChatbotPanel({ notify }: { notify: (text: string) => void }) {
                 </label>
                 <label className="text-sm font-semibold">Response language
                   <select value={settings.language} onChange={(e) => update('language', e.target.value as Settings['language'])} className="mt-1 w-full rounded-xl border border-stone-200 px-4 py-3 font-normal outline-none focus:border-orange-500">
-                    <option value="auto">Automatic (match the visitor)</option>
+                    <option value="bn">বাংলা / Bengali (ডিফল্ট)</option>
+                    <option value="auto">Automatic (ব্যবহারকারীর ভাষায়)</option>
                     <option value="en">English</option>
-                    <option value="bn">Bengali</option>
-                    <option value="hi">Hindi</option>
+                    <option value="hi">হিন্দি / Hindi</option>
                   </select>
                 </label>
               </div>

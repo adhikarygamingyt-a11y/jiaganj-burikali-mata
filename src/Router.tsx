@@ -5,7 +5,9 @@ import HoursPage from '@/pages/HoursPage';
 import DashboardPage from '@/pages/DashboardPage';
 import AdminPage from '@/pages/AdminPage';
 import AccountPage from '@/pages/AccountPage';
+import { PanjikaPage } from '@/pages/PanjikaPage';
 import { HelperWidget } from '@/components/HelperWidget';
+import { TempleBgmPlayer } from '@/components/TempleBgmPlayer';
 import { OfflineIndicator } from '@/components/OfflineIndicator';
 import { useAuth } from '@/context/AuthContext';
 import { ADMIN_EMAILS } from '@/lib/constants';
@@ -72,6 +74,8 @@ export default function Router() {
     }
   } else if (path === '/hours') {
     page = <HoursPage />;
+  } else if (path === '/panjika') {
+    page = <PanjikaPage />;
   } else if (path === '/account') {
     page = user ? <AccountPage /> : <LoginPage />;
   } else if (protectedAdmin) {
@@ -83,6 +87,7 @@ export default function Router() {
   return (
     <>
       {page}
+      {isPublicPage && <TempleBgmPlayer />}
       <HelperWidget />
       <OfflineIndicator />
       <Toast msg={msg} show={show} />
