@@ -5,7 +5,7 @@ on:
     inputs:
       api_base_url:
         description: 'Live production HTTPS URL of the backend (e.g. https://your-temple-site.run.app)'
-        required: false
+        required: true
         default: ''
   push:
     branches: [ main ]
