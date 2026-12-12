@@ -11,6 +11,17 @@ import type {
   AiBrainResearchReport,
   AiBrainSettings,
 } from './aiBrain';
+import {
+  DEFAULT_FESTIVAL_SETTINGS,
+  type FestivalCalendarSnapshot,
+  type FestivalOverrideRecord,
+  type FestivalSettings,
+} from './festivals';
+import {
+  DEFAULT_DONATION_SETTINGS,
+  type DonationRecord,
+  type DonationSettings,
+} from './donations';
 
 export interface DbProfile {
   id: string;
@@ -83,6 +94,11 @@ export interface DbState {
   ai_brain_research: AiBrainResearchReport[];
   ai_brain_health: AiBrainHealthCheck | null;
   ai_brain_logs: AiBrainLog[];
+  festival_settings: FestivalSettings;
+  festival_overrides: FestivalOverrideRecord[];
+  festival_snapshot: FestivalCalendarSnapshot | null;
+  donation_settings: DonationSettings;
+  donations: DonationRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -251,6 +267,11 @@ function createInitialDb(): DbState {
     ai_brain_research: [],
     ai_brain_health: null,
     ai_brain_logs: [],
+    festival_settings: { ...DEFAULT_FESTIVAL_SETTINGS },
+    festival_overrides: [],
+    festival_snapshot: null,
+    donation_settings: { ...DEFAULT_DONATION_SETTINGS, updatedAt: now },
+    donations: [],
   };
 }
 
@@ -271,6 +292,13 @@ export function loadDb(): DbState {
       if (!Array.isArray(cachedDb.ai_brain_history)) cachedDb.ai_brain_history = [];
       if (!Array.isArray(cachedDb.ai_brain_research)) cachedDb.ai_brain_research = [];
       if (!Array.isArray(cachedDb.ai_brain_logs)) cachedDb.ai_brain_logs = [];
+      if (!cachedDb.festival_settings) cachedDb.festival_settings = { ...DEFAULT_FESTIVAL_SETTINGS };
+      if (!Array.isArray(cachedDb.festival_overrides)) cachedDb.festival_overrides = [];
+      if (cachedDb.festival_snapshot === undefined) cachedDb.festival_snapshot = null;
+      if (!cachedDb.donation_settings) {
+        cachedDb.donation_settings = { ...DEFAULT_DONATION_SETTINGS, updatedAt: new Date().toISOString() };
+      }
+      if (!Array.isArray(cachedDb.donations)) cachedDb.donations = [];
       return cachedDb;
     } catch {
       // Fall back to fresh DB if file was corrupted

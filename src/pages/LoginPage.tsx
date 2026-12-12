@@ -14,6 +14,12 @@ function friendlyError(message: string): string {
   if (lower.includes('password should be at least')) return 'Password must be at least 6 characters.';
   if (lower.includes('rate limit') || lower.includes('too many')) return 'Too many attempts. Please wait a moment and try again.';
   if (lower.includes('network') || lower.includes('fetch')) return 'Network error. Check your connection and try again.';
+  if (lower.includes('popup-closed-by-user') || lower.includes('cancelled-popup-request')) {
+    return 'Google sign-in popup was closed before completing login. Please try again.';
+  }
+  if (lower.includes('unauthorized-domain')) {
+    return 'This preview domain is not authorized for Google popup login yet. Use Email & Password sign-in or authorize the domain in Firebase Auth.';
+  }
   return message;
 }
 
@@ -65,7 +71,13 @@ export default function LoginPage() {
       provider,
       options: { redirectTo: `${window.location.origin}/login` },
     });
-    if (authError) { setError(friendlyError(authError.message)); setBusy(false); }
+    if (authError) {
+      setError(friendlyError(authError.message));
+      setBusy(false);
+    } else {
+      setInfo('Google account verified! Opening Admin Panel…');
+      setBusy(false);
+    }
   };
 
   const emailAuth = async (signup: boolean) => {

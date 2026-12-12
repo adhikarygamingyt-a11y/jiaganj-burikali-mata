@@ -1,0 +1,580 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Global Hardened Helpers ───────────────────────────────────────────────
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isEmailVerified() && request.auth.uid == userId;
+    }
+    function isBootstrapAdmin() {
+      return isEmailVerified() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in [
+          'adhikarygamingyt@gmail.com',
+          'adhikaryprivetlimited@gmail.com',
+          'burikalimatabusiness@gmail.com',
+          'burikalimata2026@gmail.com'
+        ];
+    }
+    function isAdmin() {
+      return isEmailVerified() && (
+        isBootstrapAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // ─── Entity Validation Blueprints (Pillar 2: Anti-Update-Gap) ─────────────
+    function isValidSiteConfig(data) {
+      return data.keys().hasAll(['id', 'config', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'config', 'updatedBy', 'updatedAt']) &&
+        data.id == 1 &&
+        data.config is map &&
+        data.updatedBy is string && data.updatedBy.size() <= 128 &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSiteLogo(data) {
+      return data.keys().hasAll(['id', 'data', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'data', 'updatedBy', 'updatedAt']) &&
+        data.id == 1 &&
+        data.data is string && data.data.size() <= 500000 &&
+        data.updatedBy is string && data.updatedBy.size() <= 128 &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGalleryItem(data, itemId) {
+      return data.keys().hasAll(['id', 'title', 'data', 'published', 'createdBy', 'created_at', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'title', 'data', 'published', 'createdBy', 'created_at', 'updatedAt']) &&
+        data.id is string && data.id == itemId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.data is string && data.data.size() >= 5 && data.data.size() <= 500000 &&
+        data.published is bool &&
+        data.createdBy is string && data.createdBy.size() <= 128 &&
+        data.created_at is number &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFeedbackEntry(data, feedbackId) {
+      return data.keys().hasAll(['id', 'name', 'contact', 'rating', 'message', 'authorUid', 'created_at']) &&
+        data.keys().hasOnly(['id', 'name', 'contact', 'rating', 'message', 'authorUid', 'created_at']) &&
+        data.id is string && data.id == feedbackId &&
+        data.name is string && data.name.size() <= 80 &&
+        data.contact is string && data.contact.size() <= 120 &&
+        data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1500 &&
+        data.authorUid is string && data.authorUid == request.auth.uid &&
+        data.created_at is timestamp;
+    }
+
+    function isValidTempleHour(data, hourId) {
+      return data.keys().hasAll(['id', 'day_of_week', 'is_closed', 'updated_at']) &&
+        data.keys().hasOnly(['id', 'day_of_week', 'open_time', 'close_time', 'is_closed', 'updated_at']) &&
+        data.id is string && data.id == hourId &&
+        data.day_of_week is number && data.day_of_week >= 0 && data.day_of_week <= 6 &&
+        isValidOptionalString(data, 'open_time', 16) &&
+        isValidOptionalString(data, 'close_time', 16) &&
+        data.is_closed is bool &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidTempleSpecialHour(data, specialId) {
+      return data.keys().hasAll(['id', 'date', 'label', 'is_closed', 'published', 'created_by', 'updated_at']) &&
+        data.keys().hasOnly(['id', 'date', 'label', 'open_time', 'close_time', 'is_closed', 'special_notice', 'published', 'created_by', 'updated_at']) &&
+        data.id is string && data.id == specialId &&
+        data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 160 &&
+        isValidOptionalString(data, 'open_time', 16) &&
+        isValidOptionalString(data, 'close_time', 16) &&
+        isValidOptionalString(data, 'special_notice', 500) &&
+        data.is_closed is bool &&
+        data.published is bool &&
+        data.created_by is string && data.created_by.size() <= 128 &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidWebsiteSection(data, sectionId) {
+      return data.keys().hasAll(['id', 'title', 'slug', 'content', 'display_order', 'is_published', 'created_by', 'updated_at']) &&
+        data.keys().hasOnly(['id', 'title', 'slug', 'content', 'display_order', 'is_published', 'created_by', 'updated_at']) &&
+        data.id is string && data.id == sectionId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 120 &&
+        data.content is string && data.content.size() <= 10000 &&
+        data.display_order is number &&
+        data.is_published is bool &&
+        data.created_by is string && data.created_by.size() <= 128 &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidFaqEntry(data, faqId) {
+      return data.keys().hasAll(['id', 'question', 'answer', 'active', 'created_by', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['id', 'question', 'answer', 'active', 'created_by', 'created_at', 'updated_at']) &&
+        data.id is string && data.id == faqId &&
+        data.question is string && data.question.size() >= 1 && data.question.size() <= 400 &&
+        data.answer is string && data.answer.size() >= 1 && data.answer.size() <= 3000 &&
+        data.active is bool &&
+        data.created_by is string && data.created_by.size() <= 128 &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidChatbotSettings(data) {
+      return data.keys().hasAll(['id', 'enabled', 'bot_name', 'language', 'updated_at']) &&
+        data.keys().hasOnly([
+          'id', 'enabled', 'bot_name', 'welcome_message', 'fallback_message',
+          'contact_email', 'contact_phone', 'accent_color', 'language',
+          'allow_images', 'logo', 'logo_shape', 'logo_size', 'updated_at'
+        ]) &&
+        data.id == 1 &&
+        data.enabled is bool &&
+        data.bot_name is string && data.bot_name.size() >= 1 && data.bot_name.size() <= 80 &&
+        isValidOptionalString(data, 'welcome_message', 1000) &&
+        isValidOptionalString(data, 'fallback_message', 1000) &&
+        isValidOptionalString(data, 'contact_email', 160) &&
+        isValidOptionalString(data, 'contact_phone', 40) &&
+        isValidOptionalString(data, 'accent_color', 20) &&
+        data.language in ['bn', 'auto', 'en', 'hi'] &&
+        (!('allow_images' in data) || data.allow_images is bool) &&
+        (!('logo' in data) || data.logo == null || (data.logo is string && data.logo.size() <= 350000)) &&
+        (!('logo_shape' in data) || data.logo_shape in ['circle', 'rounded', 'square']) &&
+        (!('logo_size' in data) || (data.logo_size is number && data.logo_size >= 16 && data.logo_size <= 96)) &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidChatbotKnowledge(data, kbId) {
+      return data.keys().hasAll(['id', 'title', 'content', 'keywords', 'active', 'created_by', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['id', 'title', 'content', 'keywords', 'active', 'created_by', 'created_at', 'updated_at']) &&
+        data.id is string && data.id == kbId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 5000 &&
+        data.keywords is string && data.keywords.size() <= 500 &&
+        data.active is bool &&
+        data.created_by is string && data.created_by.size() <= 128 &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidSocialUpdate(data, updateId) {
+      return data.keys().hasAll(['id', 'platform', 'title', 'post_url', 'expires_at', 'created_at']) &&
+        data.keys().hasOnly(['id', 'platform', 'title', 'post_url', 'expires_at', 'created_at']) &&
+        data.id is string && data.id == updateId &&
+        data.platform in ['youtube', 'facebook', 'instagram'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.post_url is string && data.post_url.size() >= 8 && data.post_url.size() <= 600 &&
+        data.expires_at is string && data.expires_at.size() <= 40 &&
+        data.created_at is timestamp;
+    }
+
+    function isValidSocialStats(data, platformId) {
+      return data.keys().hasAll(['platform', 'follower_count', 'profile_url', 'last_updated']) &&
+        data.keys().hasOnly(['platform', 'follower_count', 'profile_url', 'last_updated']) &&
+        data.platform in ['youtube', 'facebook', 'instagram'] &&
+        data.platform == platformId &&
+        data.follower_count is number && data.follower_count >= 0 &&
+        data.profile_url is string && data.profile_url.size() <= 400 &&
+        data.last_updated is timestamp;
+    }
+
+    function isValidUserPublic(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        isValidOptionalString(data, 'photoURL', 600) &&
+        data.role in ['user', 'temple_staff', 'admin', 'owner'] &&
+        data.status in ['active', 'inactive'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'lastLoginAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'lastLoginAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.lastLoginAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.role in ['admin', 'owner'] &&
+        data.createdBy is string && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLoginHistory(data, entryId) {
+      return data.keys().hasAll(['id', 'userId', 'device_type', 'browser', 'os', 'location', 'logged_in_at']) &&
+        data.keys().hasOnly(['id', 'userId', 'device_type', 'browser', 'os', 'location', 'logged_in_at']) &&
+        data.id is string && data.id == entryId &&
+        data.userId is string && data.userId == request.auth.uid &&
+        data.device_type is string && data.device_type.size() <= 40 &&
+        data.browser is string && data.browser.size() <= 40 &&
+        data.os is string && data.os.size() <= 40 &&
+        data.location is string && data.location.size() <= 120 &&
+        data.logged_in_at is timestamp;
+    }
+
+    function isValidAdminActivity(data, activityId) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorEmail', 'action', 'created_at']) &&
+        data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'action', 'detail', 'created_at']) &&
+        data.id is string && data.id == activityId &&
+        data.actorUid is string && data.actorUid == request.auth.uid &&
+        data.actorEmail is string && data.actorEmail.size() <= 160 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 200 &&
+        isValidOptionalString(data, 'detail', 500) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidFestivalSettings(data) {
+      return data.keys().hasAll(['id', 'autoUpdateEnabled', 'bannerVisible', 'aiEnrichmentEnabled', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'autoUpdateEnabled', 'bannerVisible', 'customAnnouncement',
+          'specialAnnouncement', 'aiEnrichmentEnabled', 'lastSyncedAt', 'lastSyncSource',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.id == 1 &&
+        data.autoUpdateEnabled is bool &&
+        data.bannerVisible is bool &&
+        isValidOptionalString(data, 'customAnnouncement', 500) &&
+        isValidOptionalString(data, 'specialAnnouncement', 1000) &&
+        data.aiEnrichmentEnabled is bool &&
+        isValidOptionalString(data, 'lastSyncedAt', 40) &&
+        isValidOptionalString(data, 'lastSyncSource', 120) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFestivalOverride(data, overrideId) {
+      return data.keys().hasAll([
+          'id', 'festivalKey', 'titleBn', 'titleEn', 'date', 'category',
+          'isManualOverride', 'locked', 'visible', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'festivalKey', 'titleBn', 'titleEn', 'date', 'pujaTimeIst',
+          'tithiBn', 'pakshaBn', 'category', 'customMessage',
+          'isManualOverride', 'locked', 'visible', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == overrideId &&
+        data.festivalKey is string && data.festivalKey.size() >= 1 && data.festivalKey.size() <= 80 &&
+        data.festivalKey.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.titleBn is string && data.titleBn.size() >= 1 && data.titleBn.size() <= 160 &&
+        data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 160 &&
+        data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        isValidOptionalString(data, 'pujaTimeIst', 32) &&
+        isValidOptionalString(data, 'tithiBn', 120) &&
+        isValidOptionalString(data, 'pakshaBn', 60) &&
+        data.category in ['temple_puja', 'festival', 'amavasya', 'purnima', 'brata', 'sankranti'] &&
+        isValidOptionalString(data, 'customMessage', 600) &&
+        data.isManualOverride is bool &&
+        data.locked is bool &&
+        data.visible is bool &&
+        data.createdBy is string && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFestivalSnapshot(data) {
+      return data.keys().hasAll(['id', 'generatedAt', 'istDate', 'source', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'generatedAt', 'istDate', 'source',
+          'upcomingBanner', 'nextAmavasya', 'nextMajorPuja', 'festivals',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.id == 1 &&
+        data.generatedAt is string && data.generatedAt.size() <= 40 &&
+        data.istDate is string && data.istDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.source is string && data.source.size() <= 160 &&
+        (!('upcomingBanner' in data) || data.upcomingBanner is map) &&
+        (!('nextAmavasya' in data) || data.nextAmavasya is map) &&
+        (!('nextMajorPuja' in data) || data.nextMajorPuja is map) &&
+        (!('festivals' in data) || (data.festivals is list && data.festivals.size() <= 60 && (data.festivals.size() == 0 || data.festivals[0] is map))) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDonationSettings(data) {
+      return data.keys().hasAll(['id', 'enabled', 'upiId', 'payeeName', 'description', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'enabled', 'upiId', 'payeeName', 'description',
+          'customQrDataUrl', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.id == 1 &&
+        data.enabled is bool &&
+        data.upiId is string && data.upiId.size() >= 5 && data.upiId.size() <= 120 &&
+        data.upiId.matches('^[a-zA-Z0-9._\\-]+@[a-zA-Z0-9.\\-]+$') &&
+        data.payeeName is string && data.payeeName.size() >= 1 && data.payeeName.size() <= 80 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 120 &&
+        (!('customQrDataUrl' in data) || data.customQrDataUrl == null || (data.customQrDataUrl is string && data.customQrDataUrl.size() <= 500000)) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDonationRecord(data, donationId) {
+      return data.keys().hasAll([
+          'id', 'referenceCode', 'donorName', 'amount', 'utr',
+          'paymentApp', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'referenceCode', 'donorName', 'donorPhone', 'donorEmail',
+          'amount', 'utr', 'paymentApp', 'donorNote', 'status',
+          'adminNote', 'rejectionReason', 'verifiedBy', 'verifiedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == donationId &&
+        data.referenceCode is string && data.referenceCode.size() >= 6 && data.referenceCode.size() <= 40 &&
+        data.donorName is string && data.donorName.size() >= 1 && data.donorName.size() <= 80 &&
+        isValidOptionalString(data, 'donorPhone', 24) &&
+        isValidOptionalString(data, 'donorEmail', 120) &&
+        data.amount is number && data.amount >= 1 && data.amount <= 10000000 &&
+        data.utr is string && data.utr.size() >= 8 && data.utr.size() <= 35 &&
+        data.utr.matches('^[A-Z0-9]+$') &&
+        data.paymentApp in ['gpay', 'phonepe', 'paytm', 'bhim', 'upi_qr', 'other'] &&
+        isValidOptionalString(data, 'donorNote', 240) &&
+        data.status in ['pending', 'verified', 'failed'] &&
+        isValidOptionalString(data, 'adminNote', 300) &&
+        isValidOptionalString(data, 'rejectionReason', 300) &&
+        (!('verifiedBy' in data) || data.verifiedBy == null || (data.verifiedBy is string && data.verifiedBy.size() <= 160)) &&
+        (!('verifiedAt' in data) || data.verifiedAt == null || (data.verifiedAt is string && data.verifiedAt.size() <= 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ─── Collection Rules ──────────────────────────────────────────────────────
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /site_config/{configId} {
+      allow get: if isValidId(configId) && configId == '1';
+      allow list: if false;
+      allow create: if isEmailVerified() && isValidId(configId) && configId == '1' && isValidSiteConfig(incoming()) && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(configId) && configId == '1' && isValidSiteConfig(incoming()) && isAdmin() && incoming().id == existing().id && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['config', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /site_logo/{logoId} {
+      allow get: if isValidId(logoId) && logoId == '1';
+      allow list: if false;
+      allow create: if isEmailVerified() && isValidId(logoId) && logoId == '1' && isValidSiteLogo(incoming()) && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(logoId) && logoId == '1' && isValidSiteLogo(incoming()) && isAdmin() && incoming().id == existing().id && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['data', 'updatedBy', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(logoId) && logoId == '1';
+    }
+
+    match /gallery/{itemId} {
+      allow get: if isValidId(itemId) && (existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isEmailVerified() && isValidId(itemId) && isValidGalleryItem(incoming(), itemId) && incoming().createdBy == request.auth.uid && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(itemId) && isValidGalleryItem(incoming(), itemId) && isAdmin() && incoming().id == existing().id && incoming().createdBy == existing().createdBy && incoming().created_at == existing().created_at && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'data', 'published', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /feedback/{feedbackId} {
+      allow get: if isAdmin() && isValidId(feedbackId);
+      allow list: if isAdmin();
+      allow create: if isEmailVerified() && isValidId(feedbackId) && isValidFeedbackEntry(incoming(), feedbackId) && incoming().created_at == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(feedbackId);
+    }
+
+    match /temple_hours/{hourId} {
+      allow get: if isValidId(hourId) && existing().day_of_week >= 0 && existing().day_of_week <= 6;
+      allow list: if existing().day_of_week >= 0 && existing().day_of_week <= 6;
+      allow create: if isEmailVerified() && isValidId(hourId) && isValidTempleHour(incoming(), hourId) && incoming().updated_at == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(hourId) && isValidTempleHour(incoming(), hourId) && isAdmin() && incoming().id == existing().id && incoming().day_of_week == existing().day_of_week && incoming().updated_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['open_time', 'close_time', 'is_closed', 'updated_at']);
+      allow delete: if isAdmin() && isValidId(hourId);
+    }
+
+    match /temple_special_hours/{specialId} {
+      allow get: if isValidId(specialId) && (existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isEmailVerified() && isValidId(specialId) && isValidTempleSpecialHour(incoming(), specialId) && incoming().created_by == request.auth.uid && incoming().updated_at == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(specialId) && isValidTempleSpecialHour(incoming(), specialId) && isAdmin() && incoming().id == existing().id && incoming().created_by == existing().created_by && incoming().updated_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'label', 'open_time', 'close_time', 'is_closed', 'special_notice', 'published', 'updated_at']);
+      allow delete: if isAdmin() && isValidId(specialId);
+    }
+
+    match /website_sections/{sectionId} {
+      allow get: if isValidId(sectionId) && (existing().is_published == true || isAdmin());
+      allow list: if existing().is_published == true || isAdmin();
+      allow create: if isEmailVerified() && isValidId(sectionId) && isValidWebsiteSection(incoming(), sectionId) && incoming().created_by == request.auth.uid && incoming().updated_at == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(sectionId) && isValidWebsiteSection(incoming(), sectionId) && isAdmin() && incoming().id == existing().id && incoming().created_by == existing().created_by && incoming().updated_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'slug', 'content', 'display_order', 'is_published', 'updated_at']);
+      allow delete: if isAdmin() && isValidId(sectionId);
+    }
+
+    match /faq_entries/{faqId} {
+      allow get: if isValidId(faqId) && (existing().active == true || isAdmin());
+      allow list: if existing().active == true || isAdmin();
+      allow create: if isEmailVerified() && isValidId(faqId) && isValidFaqEntry(incoming(), faqId) && incoming().created_by == request.auth.uid && incoming().created_at == request.time && incoming().updated_at == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(faqId) && isValidFaqEntry(incoming(), faqId) && isAdmin() && incoming().id == existing().id && incoming().created_by == existing().created_by && incoming().created_at == existing().created_at && incoming().updated_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['question', 'answer', 'active', 'updated_at']);
+      allow delete: if isAdmin() && isValidId(faqId);
+    }
+
+    match /chatbot_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == '1';
+      allow list: if false;
+      allow create: if isEmailVerified() && isValidId(settingId) && settingId == '1' && isValidChatbotSettings(incoming()) && incoming().updated_at == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(settingId) && settingId == '1' && isValidChatbotSettings(incoming()) && isAdmin() && incoming().id == existing().id && incoming().updated_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'bot_name', 'welcome_message', 'fallback_message', 'contact_email', 'contact_phone', 'accent_color', 'language', 'allow_images', 'logo', 'logo_shape', 'logo_size', 'updated_at']);
+      allow delete: if false;
+    }
+
+    match /chatbot_knowledge/{kbId} {
+      allow get: if isValidId(kbId) && (existing().active == true || isAdmin());
+      allow list: if existing().active == true || isAdmin();
+      allow create: if isEmailVerified() && isValidId(kbId) && isValidChatbotKnowledge(incoming(), kbId) && incoming().created_by == request.auth.uid && incoming().created_at == request.time && incoming().updated_at == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(kbId) && isValidChatbotKnowledge(incoming(), kbId) && isAdmin() && incoming().id == existing().id && incoming().created_by == existing().created_by && incoming().created_at == existing().created_at && incoming().updated_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'keywords', 'active', 'updated_at']);
+      allow delete: if isAdmin() && isValidId(kbId);
+    }
+
+    match /social_updates/{updateId} {
+      allow get: if isValidId(updateId) && existing().platform in ['youtube', 'facebook', 'instagram'];
+      allow list: if existing().platform in ['youtube', 'facebook', 'instagram'];
+      allow create: if isEmailVerified() && isValidId(updateId) && isValidSocialUpdate(incoming(), updateId) && incoming().created_at == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(updateId) && isValidSocialUpdate(incoming(), updateId) && isAdmin() && incoming().id == existing().id && incoming().created_at == existing().created_at && incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'title', 'post_url', 'expires_at']);
+      allow delete: if isAdmin() && isValidId(updateId);
+    }
+
+    match /social_stats_cache/{platformId} {
+      allow get: if isValidId(platformId) && existing().platform in ['youtube', 'facebook', 'instagram'];
+      allow list: if existing().platform in ['youtube', 'facebook', 'instagram'];
+      allow create: if isEmailVerified() && isValidId(platformId) && isValidSocialStats(incoming(), platformId) && incoming().last_updated == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(platformId) && isValidSocialStats(incoming(), platformId) && isAdmin() && incoming().platform == existing().platform && incoming().last_updated == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['follower_count', 'profile_url', 'last_updated']);
+      allow delete: if false;
+    }
+
+    // Split Collection User Profile (Pillar 6: PII Isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isEmailVerified() && isValidId(userId) && isOwner(userId) && isValidUserPublic(incoming(), userId) && incoming().createdAt == request.time && incoming().updatedAt == request.time && (incoming().role == 'user' && incoming().status == 'active' || isAdmin());
+      allow update: if isEmailVerified() && isValidId(userId) && isValidUserPublic(incoming(), userId) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (isOwner(userId) && incoming().role == existing().role && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']))
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // Master Gate: verify parent user doc exists or is created in the same batch
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && (isOwner(userId) || isAdmin()) && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+        allow create: if isEmailVerified() && isValidId(userId) && isValidId(docId) && docId == 'info' && (isOwner(userId) || isAdmin()) && isValidUserPrivate(incoming(), userId) && incoming().lastLoginAt == request.time && incoming().updatedAt == request.time && existsAfter(/databases/$(database)/documents/users/$(userId));
+        allow update: if isEmailVerified() && isValidId(userId) && isValidId(docId) && docId == 'info' && (isOwner(userId) || isAdmin()) && isValidUserPrivate(incoming(), userId) && incoming().uid == existing().uid && incoming().lastLoginAt == request.time && incoming().updatedAt == request.time && exists(/databases/$(database)/documents/users/$(userId)) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'lastLoginAt', 'updatedAt']);
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(docId);
+      }
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isEmailVerified() && isValidId(userId) && isValidAdminGrant(incoming(), userId) && incoming().createdAt == request.time && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(userId) && isValidAdminGrant(incoming(), userId) && isAdmin() && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /login_history/{entryId} {
+      allow get: if isValidId(entryId) && (isOwner(existing().userId) || isAdmin());
+      allow list: if isEmailVerified() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isEmailVerified() && isValidId(entryId) && isValidLoginHistory(incoming(), entryId) && incoming().logged_in_at == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    match /admin_activity/{activityId} {
+      allow get: if isAdmin() && isValidId(activityId);
+      allow list: if isAdmin();
+      allow create: if isEmailVerified() && isValidId(activityId) && isValidAdminActivity(incoming(), activityId) && incoming().created_at == request.time && isAdmin();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // ─── AI-Powered Hindu Festival & Puja Calendar Collections ─────────────────
+    match /festival_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == '1';
+      allow list: if false;
+      allow create: if isEmailVerified() && isValidId(settingId) && settingId == '1' && isValidFestivalSettings(incoming()) && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(settingId) && settingId == '1' && isValidFestivalSettings(incoming()) && isAdmin() && incoming().id == existing().id && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'autoUpdateEnabled', 'bannerVisible', 'customAnnouncement',
+        'specialAnnouncement', 'aiEnrichmentEnabled', 'lastSyncedAt',
+        'lastSyncSource', 'updatedBy', 'updatedAt'
+      ]);
+      allow delete: if false;
+    }
+
+    match /festival_overrides/{overrideId} {
+      allow get: if isValidId(overrideId) && (existing().visible == true || isAdmin());
+      allow list: if existing().visible == true || isAdmin();
+      allow create: if isEmailVerified() && isValidId(overrideId) && isValidFestivalOverride(incoming(), overrideId) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(overrideId) && isValidFestivalOverride(incoming(), overrideId) && isAdmin() && incoming().id == existing().id && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'festivalKey', 'titleBn', 'titleEn', 'date', 'pujaTimeIst',
+        'tithiBn', 'pakshaBn', 'category', 'customMessage',
+        'isManualOverride', 'locked', 'visible', 'updatedAt'
+      ]);
+      allow delete: if isAdmin() && isValidId(overrideId);
+    }
+
+    match /festival_snapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId) && snapshotId == '1';
+      allow list: if false;
+      allow create: if isEmailVerified() && isValidId(snapshotId) && snapshotId == '1' && isValidFestivalSnapshot(incoming()) && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(snapshotId) && snapshotId == '1' && isValidFestivalSnapshot(incoming()) && isAdmin() && incoming().id == existing().id && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'generatedAt', 'istDate', 'source', 'upcomingBanner',
+        'nextAmavasya', 'nextMajorPuja', 'festivals', 'updatedBy', 'updatedAt'
+      ]);
+      allow delete: if false;
+    }
+
+    // ─── Online Donation System Collections ────────────────────────────────────
+    match /donation_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == '1';
+      allow list: if false;
+      allow create: if isEmailVerified() && isValidId(settingId) && settingId == '1' && isValidDonationSettings(incoming()) && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isEmailVerified() && isValidId(settingId) && settingId == '1' && isValidDonationSettings(incoming()) && isAdmin() && incoming().id == existing().id && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'enabled', 'upiId', 'payeeName', 'description',
+        'customQrDataUrl', 'updatedBy', 'updatedAt'
+      ]);
+      allow delete: if false;
+    }
+
+    match /donations/{donationId} {
+      allow get: if isAdmin() && isValidId(donationId);
+      allow list: if isAdmin();
+      allow create: if isEmailVerified() && isValidId(donationId) && isValidDonationRecord(incoming(), donationId) && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (incoming().status == 'pending' && !('verifiedBy' in incoming()) && !('verifiedAt' in incoming()) && !('rejectionReason' in incoming()) && !('adminNote' in incoming()))
+      );
+      allow update: if isEmailVerified() && isValidId(donationId) && isValidDonationRecord(incoming(), donationId) && isAdmin() && incoming().id == existing().id && incoming().referenceCode == existing().referenceCode && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'status', 'adminNote', 'rejectionReason', 'verifiedBy', 'verifiedAt', 'updatedAt'
+      ]);
+      allow delete: if isAdmin() && isValidId(donationId);
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BarChart3, Bot, Brain, Camera, Check, Edit3, FileText, Image as ImageIcon, Inbox, Instagram, KeyRound, LayoutDashboard, LogOut, Mail, MapPin, Menu, Music, Plus, Save, Search, Shield, Smartphone, Sparkles, Trash2, User, UserCog, Users, Video, X, LoaderCircle, Eye, EyeOff } from 'lucide-react';
+import { BarChart3, Bot, Brain, CalendarDays, Camera, Check, Edit3, FileText, HeartHandshake, Image as ImageIcon, Inbox, Instagram, KeyRound, LayoutDashboard, LogOut, Mail, MapPin, Menu, Music, Plus, Save, Search, Shield, Smartphone, Sparkles, Trash2, User, UserCog, Users, Video, X, LoaderCircle, Eye, EyeOff } from 'lucide-react';
 import { invokeEdgeFunction, supabase } from '@/lib/supabase';
 import { useAuth, type Profile, type UserRole } from '@/context/AuthContext';
 import { ADMIN_EMAILS, shrinkImage } from '@/lib/constants';
@@ -12,13 +12,15 @@ import { AndroidAppPanel } from '@/components/AndroidAppPanel';
 import { LiveClockBanner } from '@/components/LiveClockBanner';
 import { BgmPanel } from '@/components/BgmPanel';
 import { AiBrainPanel } from '@/components/AiBrainPanel';
+import { FestivalCalendarPanel } from '@/components/FestivalCalendarPanel';
+import { DonationAdminPanel } from '@/components/DonationAdminPanel';
 import { Toast } from '@/hooks/useToast';
 
 type AdminRecord = { id: string; profile_id: string; role: 'admin' | 'owner'; created_at: string; profile?: Profile };
 type LoginRecord = { id: string; user_id: string; logged_in_at: string; device_type: string; browser: string; os: string; location: string; ip: string };
 type Section = { id?: string; title: string; slug: string; content: string; display_order: number; is_published: boolean };
 type Faq = { id?: string; question: string; answer: string; active: boolean };
-type Tab = 'overview' | 'site' | 'contact' | 'photos' | 'videos' | 'near' | 'about' | 'inbox' | 'users' | 'admins' | 'accounts' | 'content' | 'faq' | 'social' | 'chatbot' | 'bgm' | 'ai-brain' | 'android' | 'settings';
+type Tab = 'overview' | 'site' | 'contact' | 'photos' | 'videos' | 'near' | 'about' | 'inbox' | 'donations' | 'users' | 'admins' | 'accounts' | 'content' | 'faq' | 'social' | 'chatbot' | 'bgm' | 'festivals' | 'ai-brain' | 'android' | 'settings';
 
 export default function AdminPage() {
   const { user, profile, signOut, refreshProfile } = useAuth();
@@ -76,6 +78,7 @@ export default function AdminPage() {
     ['near', 'Nearby places', MapPin],
     ['about', 'About text', FileText],
     ['inbox', 'Feedback inbox', Inbox],
+    ['donations', 'Donations', HeartHandshake],
     ['users', 'Users', Users],
     ...(canManageAdmins ? [['admins', 'Admins', Shield] as const] : []),
     ['accounts', 'Manage Admins', UserCog],
@@ -84,6 +87,7 @@ export default function AdminPage() {
     ['social', 'Social media', Instagram],
     ['chatbot', 'Chatbot', Bot],
     ['bgm', 'Background Music Control', Music],
+    ['festivals', 'Festival Calendar', CalendarDays],
     ['ai-brain', 'AI Brain & Panjika', Brain],
     ['android', 'Android & APK', Smartphone],
     ['settings', 'Settings', User],
@@ -129,6 +133,7 @@ export default function AdminPage() {
             {tab === 'near' && <NearbyPanel config={config} saveConfig={saveConfig} notify={notify} />}
             {tab === 'about' && <AboutPanel config={config} saveConfig={saveConfig} notify={notify} />}
             {tab === 'inbox' && <InboxPanel notify={notify} />}
+            {tab === 'donations' && <DonationAdminPanel notify={notify} />}
             {tab === 'users' && <UsersPanel users={filteredUsers} history={history} query={query} setQuery={setQuery} />}
             {tab === 'admins' && canManageAdmins && <AdminsPanel admins={admins} onSaved={() => { void load(); }} notify={notify} />}
             {tab === 'accounts' && <ManageAdminsPanel notify={notify} />}
@@ -137,6 +142,7 @@ export default function AdminPage() {
             {tab === 'social' && <SocialStatsPanel notify={notify} />}
             {tab === 'chatbot' && <ChatbotPanel notify={notify} />}
             {tab === 'bgm' && <BgmPanel config={config} onConfigUpdated={(next) => setConfig(next)} showToast={notify} />}
+            {tab === 'festivals' && <FestivalCalendarPanel notify={notify} />}
             {tab === 'ai-brain' && <AiBrainPanel showToast={notify} />}
             {tab === 'android' && <AndroidAppPanel />}
             {tab === 'settings' && <SettingsPanel profile={profile} user={user} notify={notify} onProfileUpdated={() => void refreshProfile()} />}

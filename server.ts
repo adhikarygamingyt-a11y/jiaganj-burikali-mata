@@ -40,11 +40,136 @@ import {
   runWebsiteHealthCheck,
   runWebsiteScan,
 } from './server/aiBrain';
+import {
+  buildAutomatedFestivalCalendar,
+  createManualOverrideId,
+  DEFAULT_FESTIVAL_SETTINGS,
+  runAiFestivalVerification,
+  type FestivalCategory,
+} from './server/festivals';
+import {
+  DEFAULT_DONATION_SETTINGS,
+  buildDonationsCsv,
+  computeDonationStats,
+  generateDonationReferenceCode,
+  isDuplicateActiveUtr,
+  normalizeAndValidateUtr,
+  sanitizePublicDonationConfig,
+  validateDonationAmount,
+  validateUpiId,
+  type DonationRecord,
+  type DonationStatus,
+  type PaymentApp,
+} from './server/donations';
 import { ADMIN_EMAILS, DEFAULT_CONFIG, safeAudioUrl } from './src/lib/constants';
+import firebaseAppletConfig from './firebase-applet-config.json';
 
 const PORT = Number(process.env.PORT || 3000);
 const GRAPH_VERSION = 'v21.0';
 const SESSION_SECRET = getSessionSecret();
+
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+  if (cachedGoogleCerts && Date.now() < cachedGoogleCerts.expiresAt) {
+    return cachedGoogleCerts.certs;
+  }
+  const resp = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+  if (!resp.ok) throw new Error('Failed to fetch Firebase public keys');
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  const certs = (await resp.json()) as Record<string, string>;
+  cachedGoogleCerts = { certs, expiresAt: Date.now() + Math.max(60, maxAgeSec) * 1000 };
+  return certs;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  name: string | null;
+  picture: string | null;
+}> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) throw new Error('Malformed Firebase token');
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
+    alg?: string;
+    kid?: string;
+  };
+  const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+    picture?: string;
+  };
+  const projectId = firebaseAppletConfig.projectId;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.sub || payload.aud !== projectId || payload.iss !== `https://securetoken.google.com/${projectId}`) {
+    throw new Error('Firebase token audience or issuer mismatch');
+  }
+  if (!payload.exp || payload.exp <= nowSec) {
+    throw new Error('Firebase token has expired');
+  }
+
+  let verified = false;
+  if (header.alg === 'RS256' && header.kid) {
+    try {
+      const certs = await getGoogleSecureTokenCerts();
+      const pem = certs[header.kid];
+      if (pem) {
+        const verifier = crypto.createVerify('RSA-SHA256');
+        verifier.update(`${headerB64}.${payloadB64}`);
+        verified = verifier.verify(pem, Buffer.from(sigB64, 'base64url'));
+      }
+    } catch {
+      verified = false;
+    }
+  }
+
+  if (!verified && firebaseAppletConfig.apiKey) {
+    const lookupResp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseAppletConfig.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (lookupResp.ok) {
+      const lookupData = (await lookupResp.json()) as {
+        users?: { localId?: string; email?: string; emailVerified?: boolean; displayName?: string; photoUrl?: string }[];
+      };
+      const u = lookupData.users?.[0];
+      if (u && u.localId === payload.sub) {
+        return {
+          uid: u.localId,
+          email: String(u.email || payload.email || '').trim().toLowerCase(),
+          emailVerified: Boolean(u.emailVerified),
+          name: u.displayName || payload.name || null,
+          picture: u.photoUrl || payload.picture || null,
+        };
+      }
+    }
+  }
+
+  if (!verified) {
+    throw new Error('Could not verify Firebase ID token signature');
+  }
+
+  return {
+    uid: payload.sub,
+    email: String(payload.email || '').trim().toLowerCase(),
+    emailVerified: Boolean(payload.email_verified),
+    name: payload.name || null,
+    picture: payload.picture || null,
+  };
+}
 
 type RealtimeClient = { id: string; res: Response };
 const sseClients = new Map<string, RealtimeClient>();
@@ -440,6 +565,93 @@ export async function createServer() {
       user: { id, email, user_metadata: { full_name: fullName } },
       profile: sanitizeProfile(profile),
     });
+  });
+
+  app.post('/api/auth/firebase-login', async (req, res) => {
+    try {
+      const idToken = String(req.body?.idToken || '').trim();
+      if (!idToken) {
+        res.status(400).json({ error: 'Firebase ID token is required.' });
+        return;
+      }
+      const fb = await verifyFirebaseIdToken(idToken);
+      if (!fb.email || !fb.emailVerified) {
+        res.status(403).json({ error: 'Your Google account email must be verified before signing in.' });
+        return;
+      }
+      const db = loadDb();
+      const now = new Date().toISOString();
+      const adminEntry = db.admin_accounts.find((a) => a.email.toLowerCase() === fb.email);
+      const isSeededAdmin = ADMIN_EMAILS.includes(fb.email);
+      const determinedRole: DbProfile['role'] = adminEntry
+        ? adminEntry.role
+        : isSeededAdmin
+          ? (fb.email === 'adhikarygamingyt@gmail.com' ? 'owner' : 'admin')
+          : 'user';
+
+      let profile = db.profiles.find((p) => p.email.toLowerCase() === fb.email);
+      if (!profile) {
+        profile = {
+          id: fb.uid,
+          email: fb.email,
+          full_name: fb.name,
+          avatar_url: fb.picture,
+          role: determinedRole,
+          status: 'active',
+          created_at: now,
+          last_login_at: now,
+          password_hash: null,
+        };
+        db.profiles.push(profile);
+      } else {
+        if (fb.name && !profile.full_name) profile.full_name = fb.name;
+        if (fb.picture) profile.avatar_url = fb.picture;
+        if (determinedRole === 'owner' || determinedRole === 'admin') {
+          profile.role = determinedRole;
+        }
+        profile.last_login_at = now;
+      }
+
+      if (profile.status !== 'active') {
+        res.status(403).json({ error: 'This account is currently inactive.' });
+        return;
+      }
+
+      if (
+        (profile.role === 'owner' || profile.role === 'admin') &&
+        !db.admins.some((a) => a.profile_id === profile!.id)
+      ) {
+        db.admins.push({
+          id: crypto.randomUUID(),
+          profile_id: profile.id,
+          role: profile.role,
+          created_by: null,
+          created_at: now,
+        });
+      }
+
+      saveDb(db);
+      const token = signToken({ sub: profile.id, email: fb.email, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 });
+      setSessionCookie(res, token);
+      res.json({
+        session: {
+          access_token: token,
+          user: {
+            id: profile.id,
+            email: profile.email,
+            user_metadata: { full_name: profile.full_name, avatar_url: profile.avatar_url },
+          },
+        },
+        user: {
+          id: profile.id,
+          email: profile.email,
+          user_metadata: { full_name: profile.full_name, avatar_url: profile.avatar_url },
+        },
+        profile: sanitizeProfile(profile),
+      });
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Firebase login failed.' });
+    }
   });
 
   app.post('/api/auth/logout', (_req, res) => {
@@ -1223,6 +1435,539 @@ export async function createServer() {
     res.json({ fromDate: today, daysAhead, events });
   });
 
+  // ─── AI-Powered Hindu Festival & Puja Calendar Automation APIs ──────────────
+  app.get('/api/festivals/upcoming', (_req, res) => {
+    const db = loadDb();
+    const settings = db.festival_settings || { ...DEFAULT_FESTIVAL_SETTINGS };
+    const snapshot = buildAutomatedFestivalCalendar({
+      settings,
+      overrides: db.festival_overrides || [],
+      specialHours: db.temple_special_hours,
+      lastVerifiedSnapshot: db.festival_snapshot,
+    });
+    if (snapshot.verified && !snapshot.fallbackUsed) {
+      db.festival_snapshot = snapshot;
+    }
+    res.json({
+      settings,
+      overrides: db.festival_overrides || [],
+      calendar: snapshot,
+    });
+  });
+
+  app.post('/api/festivals/settings', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const body = req.body || {};
+    const next = { ...(db.festival_settings || DEFAULT_FESTIVAL_SETTINGS) };
+    if (typeof body.autoUpdateEnabled === 'boolean') next.autoUpdateEnabled = body.autoUpdateEnabled;
+    if (typeof body.bannerVisible === 'boolean') next.bannerVisible = body.bannerVisible;
+    if (typeof body.aiEnrichmentEnabled === 'boolean') next.aiEnrichmentEnabled = body.aiEnrichmentEnabled;
+    if (typeof body.customAnnouncement === 'string') {
+      next.customAnnouncement = body.customAnnouncement.trim().slice(0, 500);
+    }
+    if (typeof body.specialAnnouncement === 'string') {
+      next.specialAnnouncement = body.specialAnnouncement.trim().slice(0, 1000);
+    }
+    db.festival_settings = next;
+    const calendar = buildAutomatedFestivalCalendar({
+      settings: next,
+      overrides: db.festival_overrides || [],
+      specialHours: db.temple_special_hours,
+      lastVerifiedSnapshot: db.festival_snapshot,
+    });
+    if (calendar.verified && !calendar.fallbackUsed) {
+      db.festival_snapshot = calendar;
+    }
+    logAdminActivity(
+      db,
+      auth.email,
+      'Updated Hindu festival automation settings',
+      `Auto: ${next.autoUpdateEnabled ? 'ON' : 'OFF'}, Banner: ${next.bannerVisible ? 'Visible' : 'Hidden'}`
+    );
+    saveDb(db);
+    broadcastRealtime('festival_settings', 'UPDATE', { settings: next, calendar });
+    res.json({ success: true, settings: next, calendar });
+  });
+
+  app.post('/api/festivals/override', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const body = req.body || {};
+    const date = String(body.date || '').trim();
+    const titleBn = String(body.titleBn || '').trim().slice(0, 160);
+    const titleEn = String(body.titleEn || titleBn).trim().slice(0, 160);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !titleBn) {
+      res.status(400).json({ error: 'Provide a valid YYYY-MM-DD date and Bengali/English festival title.' });
+      return;
+    }
+    const allowedCats = new Set(['temple_puja', 'festival', 'amavasya', 'purnima', 'brata', 'sankranti']);
+    const category = allowedCats.has(String(body.category))
+      ? (String(body.category) as FestivalCategory)
+      : 'temple_puja';
+    const rawKey = String(body.festivalKey || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+    const festivalKey = rawKey || `custom_${date.replace(/-/g, '_')}`;
+    const now = new Date().toISOString();
+    const id = String(body.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '') || createManualOverrideId(festivalKey, date);
+
+    const existingIdx = (db.festival_overrides || []).findIndex((o) => o.id === id);
+    const record = {
+      id,
+      festivalKey,
+      titleBn,
+      titleEn,
+      date,
+      pujaTimeIst: String(body.pujaTimeIst || '06:30 PM').trim().slice(0, 32),
+      tithiBn: String(body.tithiBn || '').trim().slice(0, 120),
+      pakshaBn: String(body.pakshaBn || '').trim().slice(0, 60),
+      category,
+      customMessage: String(body.customMessage || '').trim().slice(0, 600),
+      isManualOverride: true,
+      locked: body.locked !== false,
+      visible: body.visible !== false,
+      createdBy: existingIdx >= 0 ? db.festival_overrides[existingIdx].createdBy : auth.email,
+      createdAt: existingIdx >= 0 ? db.festival_overrides[existingIdx].createdAt : now,
+      updatedAt: now,
+    };
+
+    if (!Array.isArray(db.festival_overrides)) db.festival_overrides = [];
+    if (existingIdx >= 0) {
+      db.festival_overrides[existingIdx] = record;
+    } else {
+      db.festival_overrides.unshift(record);
+    }
+
+    const calendar = buildAutomatedFestivalCalendar({
+      settings: db.festival_settings || DEFAULT_FESTIVAL_SETTINGS,
+      overrides: db.festival_overrides,
+      specialHours: db.temple_special_hours,
+      lastVerifiedSnapshot: db.festival_snapshot,
+    });
+    db.festival_snapshot = calendar;
+    logAdminActivity(db, auth.email, 'Saved manual festival/puja override', `${titleEn} (${date})`);
+    saveDb(db);
+    broadcastRealtime('festival_overrides', 'UPDATE', { override: record, calendar });
+    res.json({ success: true, override: record, overrides: db.festival_overrides, calendar });
+  });
+
+  app.delete('/api/festivals/override/:id', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const id = req.params.id;
+    const before = (db.festival_overrides || []).length;
+    db.festival_overrides = (db.festival_overrides || []).filter((o) => o.id !== id);
+    if (db.festival_overrides.length === before) {
+      res.status(404).json({ error: 'Festival override not found.' });
+      return;
+    }
+    const calendar = buildAutomatedFestivalCalendar({
+      settings: db.festival_settings || DEFAULT_FESTIVAL_SETTINGS,
+      overrides: db.festival_overrides,
+      specialHours: db.temple_special_hours,
+      lastVerifiedSnapshot: db.festival_snapshot,
+    });
+    db.festival_snapshot = calendar;
+    logAdminActivity(db, auth.email, 'Deleted manual festival override', id);
+    saveDb(db);
+    broadcastRealtime('festival_overrides', 'DELETE', { calendar });
+    res.json({ success: true, overrides: db.festival_overrides, calendar });
+  });
+
+  app.post('/api/festivals/sync', async (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const apiKey = (db.chatbot_settings[0]?.ai_credential || process.env.GEMINI_API_KEY || '').trim();
+    const settings = db.festival_settings || { ...DEFAULT_FESTIVAL_SETTINGS };
+    const { snapshot, aiNote } = await runAiFestivalVerification({
+      apiKey,
+      settings,
+      overrides: db.festival_overrides || [],
+      specialHours: db.temple_special_hours,
+      lastVerifiedSnapshot: db.festival_snapshot,
+    });
+    settings.lastSyncedAt = new Date().toISOString();
+    settings.lastSyncSource = snapshot.source;
+    db.festival_settings = settings;
+    if (snapshot.verified && !snapshot.fallbackUsed) {
+      db.festival_snapshot = snapshot;
+    }
+    logAdminActivity(db, auth.email, 'AI verified & synced Hindu festival calendar', snapshot.source);
+    saveDb(db);
+    broadcastRealtime('festival_settings', 'UPDATE', { settings, calendar: snapshot });
+    res.json({ success: true, settings, calendar: snapshot, aiNote });
+  });
+
+  // ─── Online Donation System APIs (Public Config / UTR Submit + Admin Dashboard) ───
+  app.get('/api/donations/config', (_req, res) => {
+    const db = loadDb();
+    const settings = db.donation_settings || { ...DEFAULT_DONATION_SETTINGS };
+    const donations = Array.isArray(db.donations) ? db.donations : [];
+    res.json({ config: sanitizePublicDonationConfig(settings, donations) });
+  });
+
+  app.post('/api/donations/submit-utr', (req, res) => {
+    const db = loadDb();
+    const settings = db.donation_settings || { ...DEFAULT_DONATION_SETTINGS };
+    if (settings.enabled === false) {
+      res.status(503).json({
+        error: 'অনলাইন অনুদান গ্রহণ সাময়িকভাবে বন্ধ রাখা হয়েছে। অনুগ্রহ করে পরে আবার চেষ্টা করুন।',
+      });
+      return;
+    }
+
+    const amountCheck = validateDonationAmount(req.body?.amount);
+    if (!amountCheck.ok) {
+      res.status(400).json({ error: amountCheck.error });
+      return;
+    }
+
+    const utrCheck = normalizeAndValidateUtr(req.body?.utr);
+    if (!utrCheck.ok) {
+      res.status(400).json({ error: utrCheck.error });
+      return;
+    }
+
+    if (!Array.isArray(db.donations)) db.donations = [];
+    if (isDuplicateActiveUtr(db.donations, utrCheck.utr)) {
+      res.status(409).json({
+        error: 'এই UTR / Transaction ID ইতিমধ্যেই জমা দেওয়া হয়েছে। অনুগ্রহ করে সঠিক নতুন Transaction ID দিন অথবা স্টেটাস যাচাই করুন।',
+      });
+      return;
+    }
+
+    const allowedApps = new Set<PaymentApp>(['gpay', 'phonepe', 'paytm', 'bhim', 'upi_qr', 'other']);
+    const rawApp = String(req.body?.paymentApp || 'upi_qr').trim() as PaymentApp;
+    const paymentApp: PaymentApp = allowedApps.has(rawApp) ? rawApp : 'upi_qr';
+
+    const donorName = String(req.body?.donorName || '').trim().slice(0, 80) || 'ভক্ত (Devotee)';
+    const donorPhone = String(req.body?.donorPhone || '').trim().slice(0, 24);
+    const donorEmail = String(req.body?.donorEmail || '').trim().slice(0, 120);
+    const donorNote = String(req.body?.donorNote || '').trim().slice(0, 240);
+
+    const rawRef = String(req.body?.referenceCode || '').trim().toUpperCase();
+    const referenceCode = /^BKM-[0-9]{8}-[A-Z0-9]{4,10}$/.test(rawRef)
+      ? rawRef
+      : generateDonationReferenceCode(new Date(), crypto.randomBytes(3).toString('hex').toUpperCase());
+
+    const now = new Date().toISOString();
+    const record: DonationRecord = {
+      id: `don_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      referenceCode,
+      donorName,
+      donorPhone,
+      donorEmail,
+      amount: amountCheck.amount,
+      utr: utrCheck.utr,
+      paymentApp,
+      donorNote,
+      status: 'pending',
+      adminNote: '',
+      rejectionReason: '',
+      verifiedBy: null,
+      verifiedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.donations.unshift(record);
+    db.admin_notifications.unshift({
+      id: crypto.randomUUID(),
+      type: 'donation_submitted',
+      message: `New ₹${record.amount.toFixed(2)} UPI donation awaiting verification (Ref: ${record.referenceCode}, UTR: ${record.utr})`,
+      actor_id: null,
+      target_id: record.id,
+      read: false,
+      created_at: now,
+    });
+    if (db.admin_notifications.length > 200) db.admin_notifications.length = 200;
+
+    saveDb(db);
+    broadcastRealtime('donation_settings', 'UPDATE', sanitizePublicDonationConfig(settings, db.donations));
+    broadcastRealtime('donations', 'INSERT', { id: record.id, status: 'pending' });
+
+    res.status(201).json({
+      success: true,
+      donation: {
+        id: record.id,
+        referenceCode: record.referenceCode,
+        amount: record.amount,
+        utr: record.utr,
+        paymentApp: record.paymentApp,
+        status: record.status,
+        createdAt: record.createdAt,
+      },
+      message: 'আপনার UTR / Transaction ID জমা হয়েছে। মন্দির প্রশাসক যাচাই করার পর অনুদানটি নিশ্চিত করা হবে।',
+    });
+  });
+
+  app.post('/api/donations/check-status', (req, res) => {
+    const db = loadDb();
+    const ref = String(req.body?.referenceCode || '').trim().toUpperCase();
+    const utrClean = String(req.body?.utr || '').trim().replace(/[\s-]+/g, '').toUpperCase();
+    if (!ref || !utrClean) {
+      res.status(400).json({ error: 'অনুগ্রহ করে Reference ID এবং UTR নম্বর উভয়ই লিখুন।' });
+      return;
+    }
+    const found = (db.donations || []).find(
+      (d) => d.referenceCode.toUpperCase() === ref && d.utr.toUpperCase() === utrClean
+    );
+    if (!found) {
+      res.status(404).json({ error: 'প্রদত্ত Reference ID এবং UTR-এর সাথে কোনো অনুদানের তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    res.json({
+      found: true,
+      donation: {
+        referenceCode: found.referenceCode,
+        amount: found.amount,
+        status: found.status,
+        paymentApp: found.paymentApp,
+        verifiedAt: found.verifiedAt,
+        rejectionReason: found.rejectionReason || '',
+        createdAt: found.createdAt,
+        updatedAt: found.updatedAt,
+      },
+    });
+  });
+
+  app.get('/api/donations/admin', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const settings = db.donation_settings || { ...DEFAULT_DONATION_SETTINGS };
+    const donations = Array.isArray(db.donations) ? db.donations : [];
+    res.json({
+      settings,
+      donations,
+      stats: computeDonationStats(donations),
+    });
+  });
+
+  app.post('/api/donations/admin/settings', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+
+    const current = db.donation_settings || { ...DEFAULT_DONATION_SETTINGS };
+    const body = req.body || {};
+
+    let upiId = current.upiId;
+    if (body.upiId !== undefined) {
+      const check = validateUpiId(body.upiId);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      upiId = check.upiId;
+    }
+
+    const enabled = typeof body.enabled === 'boolean' ? body.enabled : current.enabled;
+    const payeeName =
+      typeof body.payeeName === 'string' && body.payeeName.trim()
+        ? body.payeeName.trim().slice(0, 80)
+        : current.payeeName;
+    const description =
+      typeof body.description === 'string' && body.description.trim()
+        ? body.description.trim().slice(0, 80)
+        : current.description;
+
+    let customQrDataUrl = current.customQrDataUrl;
+    if (body.customQrDataUrl === null || body.customQrDataUrl === '') {
+      customQrDataUrl = null;
+    } else if (typeof body.customQrDataUrl === 'string') {
+      const qr = body.customQrDataUrl.trim();
+      if (!/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(qr) || qr.length > 500_000) {
+        res.status(400).json({ error: 'Custom QR image must be a valid PNG/JPG/WEBP under 500 KB.' });
+        return;
+      }
+      customQrDataUrl = qr;
+    }
+
+    db.donation_settings = {
+      id: 1,
+      enabled,
+      upiId,
+      payeeName,
+      description,
+      customQrDataUrl,
+      updatedAt: new Date().toISOString(),
+    };
+
+    logAdminActivity(
+      db,
+      auth.email,
+      'Updated Online Donation settings',
+      `UPI: ${upiId}, Section: ${enabled ? 'Enabled' : 'Disabled'}`
+    );
+    saveDb(db);
+    const pub = sanitizePublicDonationConfig(db.donation_settings, db.donations || []);
+    broadcastRealtime('donation_settings', 'UPDATE', pub);
+    res.json({ success: true, settings: db.donation_settings, publicConfig: pub });
+  });
+
+  app.post('/api/donations/admin/:id/status', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+
+    const rec = (db.donations || []).find((d) => d.id === req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Donation record not found.' });
+      return;
+    }
+
+    const nextStatus = String(req.body?.status || '').trim() as DonationStatus;
+    if (!['pending', 'verified', 'failed'].includes(nextStatus)) {
+      res.status(400).json({ error: 'Status must be pending, verified, or failed.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    rec.status = nextStatus;
+    rec.updatedAt = now;
+    if (typeof req.body?.adminNote === 'string') {
+      rec.adminNote = req.body.adminNote.trim().slice(0, 300);
+    }
+
+    if (nextStatus === 'verified') {
+      rec.verifiedBy = auth.email;
+      rec.verifiedAt = now;
+      rec.rejectionReason = '';
+    } else if (nextStatus === 'failed') {
+      rec.verifiedBy = auth.email;
+      rec.verifiedAt = null;
+      rec.rejectionReason =
+        typeof req.body?.rejectionReason === 'string' && req.body.rejectionReason.trim()
+          ? req.body.rejectionReason.trim().slice(0, 300)
+          : 'Transaction could not be matched in bank/UPI statement.';
+    } else {
+      rec.verifiedBy = null;
+      rec.verifiedAt = null;
+      rec.rejectionReason = '';
+    }
+
+    logAdminActivity(
+      db,
+      auth.email,
+      `Marked donation ${nextStatus.toUpperCase()}`,
+      `Ref ${rec.referenceCode} · ₹${rec.amount.toFixed(2)} · UTR ${rec.utr}`
+    );
+    saveDb(db);
+    const settings = db.donation_settings || { ...DEFAULT_DONATION_SETTINGS };
+    broadcastRealtime('donation_settings', 'UPDATE', sanitizePublicDonationConfig(settings, db.donations));
+    broadcastRealtime('donations', 'UPDATE', { id: rec.id, status: rec.status });
+
+    res.json({
+      success: true,
+      donation: rec,
+      stats: computeDonationStats(db.donations),
+    });
+  });
+
+  app.delete('/api/donations/admin/:id', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+
+    const idx = (db.donations || []).findIndex((d) => d.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Donation record not found.' });
+      return;
+    }
+    const [removed] = db.donations.splice(idx, 1);
+    logAdminActivity(
+      db,
+      auth.email,
+      'Deleted donation record',
+      `Ref ${removed.referenceCode} · ₹${removed.amount.toFixed(2)}`
+    );
+    saveDb(db);
+    const settings = db.donation_settings || { ...DEFAULT_DONATION_SETTINGS };
+    broadcastRealtime('donation_settings', 'UPDATE', sanitizePublicDonationConfig(settings, db.donations));
+    broadcastRealtime('donations', 'DELETE', { id: removed.id });
+
+    res.json({ success: true, stats: computeDonationStats(db.donations) });
+  });
+
+  app.get('/api/donations/admin/export', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const csv = buildDonationsCsv(db.donations || []);
+    logAdminActivity(db, auth.email, 'Exported donation CSV report', `${(db.donations || []).length} records`);
+    saveDb(db);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="burikali-donations-report.csv"');
+    res.send(csv);
+  });
+
   // ─── AI Website Brain Endpoints (Admin Only) ─────────────────────────────────
   app.get('/api/ai-brain/status', (req, res) => {
     const db = loadDb();
@@ -1577,6 +2322,8 @@ export async function createServer() {
       table === 'admin_accounts' ||
       table === 'social_api_settings' ||
       table === 'custom_bgm' ||
+      table === 'donations' ||
+      table === 'donation_settings' ||
       table.startsWith('ai_brain_')
     ) {
       res.status(403).json({ error: 'Direct client access to this table is forbidden.' });
@@ -1818,8 +2565,22 @@ export async function createServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result) return next();
+        const patched = result.code.replace(
+          /const createWebSocketModuleRunnerTransport\s*=\s*\(options\)\s*=>\s*\{/,
+          'const createWebSocketModuleRunnerTransport = () => ({ connect: () => {}, disconnect: () => {}, send: () => {} });\nconst _disabledCreateWebSocketModuleRunnerTransport = (options) => {'
+        );
+        res.setHeader('Cache-Control', 'no-store');
+        res.type('application/javascript').send(patched);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   } else {
@@ -1841,7 +2602,22 @@ export async function createServer() {
       const db = loadDb();
       const todayYmd = getCurrentIstYmd();
       computePanjikaDay(todayYmd, db.temple_special_hours);
-      appendAiLog(db, 'info', 'Daily Panjika Refresh', `Smart Panjika verified for ${todayYmd} (IST).`);
+      const settings = db.festival_settings || { ...DEFAULT_FESTIVAL_SETTINGS };
+      if (settings.autoUpdateEnabled) {
+        const snapshot = buildAutomatedFestivalCalendar({
+          settings,
+          overrides: db.festival_overrides || [],
+          specialHours: db.temple_special_hours,
+          lastVerifiedSnapshot: db.festival_snapshot,
+        });
+        if (snapshot.verified && !snapshot.fallbackUsed) {
+          db.festival_snapshot = snapshot;
+          settings.lastSyncedAt = new Date().toISOString();
+          settings.lastSyncSource = snapshot.source;
+          db.festival_settings = settings;
+        }
+      }
+      appendAiLog(db, 'info', 'Daily Panjika Refresh', `Smart Panjika & Hindu Festival Calendar verified for ${todayYmd} (IST).`);
       if (db.ai_brain_settings.autoScanEnabled) {
         const apiKey = (db.chatbot_settings[0]?.ai_credential || process.env.GEMINI_API_KEY || '').trim();
         await runWebsiteScan(db, apiKey, 'ai-brain@scheduler');

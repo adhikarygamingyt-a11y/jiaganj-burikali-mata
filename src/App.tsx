@@ -13,6 +13,8 @@ import { SocialUpdates } from '@/components/SocialUpdates';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { LiveClockBanner } from '@/components/LiveClockBanner';
 import { PanjikaSection } from '@/components/PanjikaSection';
+import { DonationSection } from '@/components/DonationSection';
+import { useFestivalCalendar, type AutomatedFestivalItemDto } from '@/hooks/useFestivalCalendar';
 import { safeUrl, MAPQ, DEFAULT_CONFIG, parseVideoUrl } from '@/lib/constants';
 import type { SiteConfig } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
@@ -27,12 +29,39 @@ const SOCIAL_NAMES: Record<string, string> = {
   x: 'X',
 };
 
-function AmavasyaCard({ config }: { config: SiteConfig }) {
+function AmavasyaCard({
+  config,
+  autoAmavasya,
+  autoUpdateEnabled,
+}: {
+  config: SiteConfig;
+  autoAmavasya?: AutomatedFestivalItemDto | null;
+  autoUpdateEnabled?: boolean;
+}) {
   const a = config.amavasya;
-  const start = new Date(a.date + 'T00:00:00+05:30').getTime();
+  const configStart = a.date ? new Date(a.date + 'T00:00:00+05:30').getTime() : NaN;
+  const configEnd = !isNaN(configStart) ? configStart + 86400000 : NaN;
+  const configIsActive = Boolean(a.date && !isNaN(configEnd) && Date.now() < configEnd);
+
+  const effectiveDate = configIsActive ? a.date : autoUpdateEnabled && autoAmavasya ? autoAmavasya.date : '';
+  const effectiveTime = configIsActive
+    ? a.time
+    : autoUpdateEnabled && autoAmavasya
+      ? autoAmavasya.pujaTimeIst
+      : a.time;
+  const effectiveTitle = configIsActive
+    ? 'অমাবস্যা পূজা'
+    : autoAmavasya?.titleBn || 'অমাবস্যা পূজা';
+  const effectiveNote = configIsActive
+    ? a.note
+    : autoAmavasya
+      ? `${autoAmavasya.bengaliDateFull ? `${autoAmavasya.bengaliDateFull} · ` : ''}${autoAmavasya.pakshaBn} ${autoAmavasya.tithiBn} · ${autoAmavasya.description}`
+      : a.note;
+
+  const start = effectiveDate ? new Date(effectiveDate + 'T00:00:00+05:30').getTime() : NaN;
   const end = start + 86400000;
 
-  if (!a.date || isNaN(start) || Date.now() >= end) return null;
+  if (!effectiveDate || isNaN(start) || Date.now() >= end) return null;
 
   const days = Math.floor((start - Date.now()) / 86400000) + (Date.now() < start ? 1 : 0);
   const dayLabel = Date.now() >= start ? 'Today' : days <= 1 ? 'Tomorrow' : `In ${days} days`;
@@ -48,8 +77,8 @@ function AmavasyaCard({ config }: { config: SiteConfig }) {
     <div className="amav scroll-in">
       <div>
         <span className="eyebrow">{dayLabel}</span>
-        <h2>অমাবস্যা পূজা</h2>
-        <p className="sub">{a.note}</p>
+        <h2>{effectiveTitle}</h2>
+        <p className="sub">{effectiveNote}</p>
       </div>
       <dl className="amfacts">
         <div>
@@ -58,7 +87,7 @@ function AmavasyaCard({ config }: { config: SiteConfig }) {
         </div>
         <div>
           <dt>Puja starts</dt>
-          <dd>{a.time}</dd>
+          <dd>{effectiveTime}</dd>
         </div>
         <div>
           <dt>Main priest</dt>
@@ -75,10 +104,44 @@ function AmavasyaCard({ config }: { config: SiteConfig }) {
 
 export default function App() {
   const { config, logo, gallery, loading, saveConfig, saveLogo, deleteLogo } = useSiteData();
-  const countdown = useCountdown(config.pujaAt);
+  const { settings: festivalSettings, calendar: festivalCalendar } = useFestivalCalendar();
+
+  const configuredPujaIso = config.pujaAt.length === 16 ? `${config.pujaAt}:00+05:30` : config.pujaAt;
+  const configuredPujaTime = new Date(configuredPujaIso).getTime();
+  const configuredPujaIsFuture = !isNaN(configuredPujaTime) && configuredPujaTime > Date.now();
+  const useAutoMajorPuja =
+    festivalSettings.autoUpdateEnabled &&
+    Boolean(festivalCalendar?.nextMajorPuja) &&
+    !configuredPujaIsFuture;
+
+  const activePujaTarget = useAutoMajorPuja
+    ? festivalCalendar!.nextMajorPuja!.targetIsoIst
+    : configuredPujaIsFuture
+      ? config.pujaAt
+      : '';
+  const activePujaLabel = useAutoMajorPuja
+    ? `Upcoming Major Puja · পরবর্তী মহাপূজা`
+    : config.pujaLabel;
+  const activePujaHeading = useAutoMajorPuja
+    ? `${festivalCalendar!.nextMajorPuja!.titleBn} · ${festivalCalendar!.nextMajorPuja!.englishDateFormatted}`
+    : 'কালী পূজা · রবিবার, ৮ নভেম্বর ২০২৬';
+  const activePujaSubtext = useAutoMajorPuja
+    ? `${festivalCalendar!.nextMajorPuja!.pakshaBn} ${festivalCalendar!.nextMajorPuja!.tithiBn} (${festivalCalendar!.nextMajorPuja!.pujaTimeIst} IST) — ${festivalCalendar!.nextMajorPuja!.description}`
+    : 'Kali Puja is held on the Kartik Amavasya night, the same night as Diwali. Main worship is at midnight (Nishita Kaal). Confirm the exact hour with the temple committee or your local panjika.';
+
+  const countdown = useCountdown(activePujaTarget);
   const { msg, show, toast } = useToast();
   const [adminOpen, setAdminOpen] = useState(false);
   const { user, profile, signOut } = useAuth();
+
+  const isStaleDefaultNotice =
+    Boolean(config.notice) && /10\s+October\s+2026/i.test(config.notice);
+  const effectiveNotice =
+    isStaleDefaultNotice && festivalSettings.autoUpdateEnabled
+      ? festivalCalendar?.upcomingBanner
+        ? `${festivalCalendar.upcomingBanner.titleBn} · ${festivalCalendar.upcomingBanner.bannerHeadline} (${festivalCalendar.upcomingBanner.pujaTimeIst} IST). Everyone is welcome. জয় মা!`
+        : ''
+      : config.notice;
 
   useEffect(() => {
     if (adminOpen) {
@@ -119,8 +182,8 @@ export default function App() {
 
   return (
     <>
-      {config.notice && (
-        <div className="notice">{config.notice}</div>
+      {effectiveNotice && (
+        <div className="notice">{effectiveNotice}</div>
       )}
 
       <nav className="top">
@@ -135,6 +198,7 @@ export default function App() {
             <a href="#visit">আসুন</a>
             <a href="#gallery">ছবি</a>
             <a href="#videos">ভিডিও</a>
+            <a href="#donate">দান</a>
             <a href="#connect">যোগাযোগ</a>
             <a href="#feedback">মতামত</a>
           </div>
@@ -190,21 +254,21 @@ export default function App() {
           />
 
           {/* Amavasya */}
-          <AmavasyaCard config={config} />
+          <AmavasyaCard
+            config={config}
+            autoAmavasya={festivalCalendar?.nextAmavasya}
+            autoUpdateEnabled={festivalSettings.autoUpdateEnabled}
+          />
 
           {/* Countdown */}
           {countdown.valid && (
             <div className="puja scroll-in">
               <div>
-                <span className="eyebrow">{config.pujaLabel}</span>
-                <h2>কালী পূজা · রবিবার, ৮ নভেম্বর ২০২৬</h2>
-                <p className="sub">
-                  Kali Puja is held on the Kartik Amavasya night, the same night as Diwali. Main
-                  worship is at midnight (Nishita Kaal). Confirm the exact hour with the temple
-                  committee or your local panjika.
-                </p>
+                <span className="eyebrow">{activePujaLabel}</span>
+                <h2>{activePujaHeading}</h2>
+                <p className="sub">{activePujaSubtext}</p>
               </div>
-              <div className="clock" role="timer" aria-label="Time left until Kali Puja">
+              <div className="clock" role="timer" aria-label="Time left until upcoming Puja">
                 <div>
                   <b>{countdown.d}</b>
                   <small>দিন</small>
@@ -414,6 +478,9 @@ export default function App() {
             </div>
           </section>
 
+          {/* Online Donation */}
+          <DonationSection idolFallbackSrc={logoSrc} onToast={toast} />
+
           {/* Connect + Feedback */}
           <section id="connect">
             <div className="head scroll-in">
@@ -469,7 +536,10 @@ export default function App() {
         <div className="wrap">
           <div>
             <div className="jai">জয় মা বুড়ি কালী</div>
-            <small>© 2026 Shri Shri Buri Kali Mata, Jiaganj, Murshidabad</small>
+            <small>© {new Date().getFullYear()} Shri Shri Buri Kali Mata, Jiaganj, Murshidabad</small>
+            <p className="mt-1 text-sm font-medium text-[#e6b250]" data-testid="official-footer-credit">
+              This Website Is Made By Sri Sri Burikali Mata Officials
+            </p>
           </div>
           <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
             <a className="linkbtn" href="/panjika">Bangla Panjika</a>

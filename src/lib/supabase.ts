@@ -1,4 +1,10 @@
 import { createClient, type Session, type User } from '@supabase/supabase-js';
+import {
+  isFirebaseConfigured,
+  signInWithGoogleFirebase,
+  signOutFirebase,
+  syncFirebaseUserRecords,
+} from '@/firebase';
 
 export type { SiteConfig, GalleryItem, FeedbackEntry } from './constants';
 
@@ -350,16 +356,54 @@ const localClient = {
       emitAuth('SIGNED_IN', json.session ?? null);
       return { data: { user: json.user ?? null, session: json.session ?? null }, error: null };
     },
-    async signInWithOAuth(_opts: { provider: string; options?: unknown }) {
-      return {
-        data: { provider: _opts.provider, url: null },
-        error: {
-          message:
-            'Google OAuth requires configuring Supabase OAuth credentials (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY). Use Email & Password sign-in below.',
-        },
-      };
+    async signInWithOAuth(opts: { provider: string; options?: unknown }) {
+      if (opts.provider !== 'google') {
+        return {
+          data: { provider: opts.provider, url: null },
+          error: { message: 'Only Google sign-in is enabled via Firebase Authentication.' },
+        };
+      }
+      if (!isFirebaseConfigured) {
+        return {
+          data: { provider: opts.provider, url: null },
+          error: { message: 'Firebase Authentication is not configured yet.' },
+        };
+      }
+      try {
+        const { user: fbUser, idToken } = await signInWithGoogleFirebase();
+        const resp = await fetch(apiUrl('/api/auth/firebase-login'), {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        });
+        const json = (await resp.json().catch(() => ({}))) as {
+          error?: string;
+          session?: Session;
+          user?: User;
+          profile?: { role?: 'user' | 'temple_staff' | 'admin' | 'owner' };
+        };
+        if (!resp.ok || !json.session) {
+          await signOutFirebase();
+          return {
+            data: { provider: opts.provider, url: null },
+            error: { message: json.error || 'Google sign-in failed.' },
+          };
+        }
+        setStoredToken(json.session.access_token);
+        void syncFirebaseUserRecords(fbUser, json.profile?.role || 'user');
+        emitAuth('SIGNED_IN', json.session);
+        return { data: { provider: 'google', url: null }, error: null };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Google sign-in failed';
+        return {
+          data: { provider: opts.provider, url: null },
+          error: { message: msg },
+        };
+      }
     },
     async signOut() {
+      await signOutFirebase();
       await fetch(apiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include' }).catch(() => {});
       setStoredToken(null);
       emitAuth('SIGNED_OUT', null);

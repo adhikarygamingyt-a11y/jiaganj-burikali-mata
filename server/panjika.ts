@@ -696,6 +696,8 @@ function detectFestivals(params: {
   lunarMonthIndex: number;
   isAdhikMaas: boolean;
   tithiNum: number;
+  prevTithiNum: number;
+  eveningTithiNum: number;
   nightTithiNum: number;
   prevNightTithiNum: number;
   specialHours?: { date: string; label: string; special_notice?: string | null }[];
@@ -709,11 +711,17 @@ function detectFestivals(params: {
     lunarMonthIndex,
     isAdhikMaas,
     tithiNum,
+    prevTithiNum,
     nightTithiNum,
     prevNightTithiNum,
     specialHours,
     date,
   } = params;
+
+  const isFirstDayOfTithi = (target: number) => tithiNum === target && prevTithiNum !== target;
+  const isFirstNishitaOfTithi = (target: number) =>
+    (nightTithiNum === target && prevNightTithiNum !== target) ||
+    (isFirstDayOfTithi(target) && prevNightTithiNum !== target);
 
   for (const sp of specialHours || []) {
     if (sp.date === date) {
@@ -740,56 +748,53 @@ function detectFestivals(params: {
   }
 
   if (!isAdhikMaas) {
-    if (lunarMonthIndex === 0 && tithiNum === 3) list.push({ title: 'অক্ষয় তৃতীয়া', category: 'festival', description: 'শুক্লা তৃতীয়া — শুভ কার্য ও হালখাতার পুণ্যতিথি।' });
-    if (lunarMonthIndex === 0 && tithiNum === 15) list.push({ title: 'বুদ্ধ পূর্ণিমা', category: 'purnima', description: 'বৈশাখী পূর্ণিমা ও পুণ্যতিথি।' });
-    if (lunarMonthIndex === 1 && tithiNum === 10) list.push({ title: 'দশহরা · গঙ্গাপূজা', category: 'brata', description: 'জ্যৈষ্ঠ শুক্লা দশমী — মা গঙ্গার আবির্ভাব তিথি।' });
-    if (lunarMonthIndex === 1 && tithiNum === 15) list.push({ title: 'স্নানযাত্রা ও জ্যৈষ্ঠ পূর্ণিমা', category: 'purnima', description: 'মহাপ্রভু জগন্নাথদেবের স্নানযাত্রা তিথি।' });
-    if (lunarMonthIndex === 2 && tithiNum === 2) list.push({ title: 'রথযাত্রা মহোৎসব', category: 'festival', description: 'আষাঢ় শুক্লা দ্বিতীয়া — শ্রীজগন্নাথদেবের রথযাত্রা।' });
-    if (lunarMonthIndex === 2 && tithiNum === 15) list.push({ title: 'গুরু পূর্ণিমা', category: 'purnima', description: 'আষাঢ়ী পূর্ণিমা ও গুরু বন্দনা।' });
-    if (lunarMonthIndex === 3 && tithiNum === 15) list.push({ title: 'ঝুলন পূর্ণিমা ও রাখী বন্ধন', category: 'purnima', description: 'শ্রাবণী পূর্ণিমা, ঝুলন সমাপ্তি ও রাখী উৎসব।' });
-    if (lunarMonthIndex === 4 && tithiNum === 23) list.push({ title: 'শ্রীকৃষ্ণ জন্মাষ্টমী', category: 'festival', description: 'ভাদ্র কৃষ্ণা অষ্টমী — শ্রীকৃষ্ণের জন্মোৎসব।' });
-    if (lunarMonthIndex === 5 && tithiNum === 30) list.push({ title: 'মহালয়া · পিতৃপক্ষ সমাপ্তি', category: 'amavasya', description: 'মহালয়া অমাবস্যা ও দেবীপক্ষের প্রাক্কাল। মন্দিরে বিশেষ তর্পণ ও চণ্ডীপাঠ।', isTempleSpecial: true });
-    if (lunarMonthIndex === 5 && tithiNum === 1) list.push({ title: 'দেবীপক্ষের সূচনা · প্রতিপদ', category: 'festival', description: 'শরৎকালীন নবরাত্রি ও দেবীপক্ষের প্রথম দিবস।' });
-    if (lunarMonthIndex === 5 && tithiNum === 6) list.push({ title: 'দুর্গাপূজা · মহাষষ্ঠী', category: 'festival', description: 'দেবী দুর্গার বোধন, আমন্ত্রণ ও অধিবাস।' });
-    if (lunarMonthIndex === 5 && tithiNum === 7) list.push({ title: 'দুর্গাপূজা · মহাসপ্তমী', category: 'festival', description: 'নবপত্রিকা প্রবেশ ও সপ্তমী বিহিত পূজা।' });
-    if (lunarMonthIndex === 5 && tithiNum === 8) list.push({ title: 'দুর্গাপূজা · মহাষ্টমী ও সন্ধিপূজা', category: 'festival', description: 'মহাষ্টমী অঞ্জলি ও সন্ধিপূজার পুণ্যতিথি।' });
-    if (lunarMonthIndex === 5 && tithiNum === 9) list.push({ title: 'দুর্গাপূজা · মহানবমী', category: 'festival', description: 'মহানবমী হোম ও বিহিত পূজা।' });
-    if (lunarMonthIndex === 5 && tithiNum === 10) list.push({ title: 'বিজয়া দশমী', category: 'festival', description: 'দশমী বিহিত পূজা, সিঁদুর খেলা ও শুভ বিজয়া।' });
-    if (lunarMonthIndex === 5 && tithiNum === 15) list.push({ title: 'কোজাগরী লক্ষ্মী পূজা', category: 'purnima', description: 'শারদ পূর্ণিমায় শ্রীশ্রী লক্ষ্মী দেবীর আরাধনা।' });
-    if (lunarMonthIndex === 6 && tithiNum === 29) list.push({ title: 'ভূতেচতুর্দশী', category: 'brata', description: 'চৌদ্দ শাক ও চৌদ্দ প্রদীপ প্রজ্বালনের তিথি।' });
-    // শ্যামা কালী পূজা ও দীপাবলি নির্ধারিত হয় কার্তিক অমাবস্যার নিশীথ কালে (মধ্যরাতে অমাবস্যা ব্যাপ্তি)
-    const isKartikAmavasyaNishita =
-      lunarMonthIndex === 6 &&
-      (nightTithiNum === 30 || (tithiNum === 30 && prevNightTithiNum !== 30));
-    if (isKartikAmavasyaNishita) {
+    if (lunarMonthIndex === 0 && isFirstDayOfTithi(3)) list.push({ title: 'অক্ষয় তৃতীয়া', category: 'festival', description: 'শুক্লা তৃতীয়া — শুভ কার্য ও হালখাতার পুণ্যতিথি।' });
+    if (lunarMonthIndex === 0 && isFirstDayOfTithi(15)) list.push({ title: 'বুদ্ধ পূর্ণিমা', category: 'purnima', description: 'বৈশাখী পূর্ণিমা ও পুণ্যতিথি।' });
+    if (lunarMonthIndex === 1 && isFirstNishitaOfTithi(30)) {
+      list.push({ title: 'ফলহারিণী কালী পূজা ও অমাবস্যা', category: 'temple_puja', description: 'জ্যৈষ্ঠ অমাবস্যায় শ্রীশ্রী ফলহারিণী কালী মাতার বিশেষ পূজা।', isTempleSpecial: true });
+    }
+    if (lunarMonthIndex === 1 && isFirstDayOfTithi(10)) list.push({ title: 'দশহরা · গঙ্গাপূজা', category: 'brata', description: 'জ্যৈষ্ঠ শুক্লা দশমী — মা গঙ্গার আবির্ভাব তিথি।' });
+    if (lunarMonthIndex === 1 && isFirstDayOfTithi(15)) list.push({ title: 'স্নানযাত্রা ও জ্যৈষ্ঠ পূর্ণিমা', category: 'purnima', description: 'মহাপ্রভু জগন্নাথদেবের স্নানযাত্রা তিথি।' });
+    if (lunarMonthIndex === 2 && isFirstDayOfTithi(2)) list.push({ title: 'রথযাত্রা মহোৎসব', category: 'festival', description: 'আষাঢ় শুক্লা দ্বিতীয়া — শ্রীজগন্নাথদেবের রথযাত্রা।' });
+    if (lunarMonthIndex === 2 && isFirstDayOfTithi(15)) list.push({ title: 'গুরু পূর্ণিমা', category: 'purnima', description: 'আষাঢ়ী পূর্ণিমা ও গুরু বন্দনা।' });
+    if (lunarMonthIndex === 3 && isFirstDayOfTithi(15)) list.push({ title: 'ঝুলন পূর্ণিমা ও রাখী বন্ধন', category: 'purnima', description: 'শ্রাবণী পূর্ণিমা, ঝুলন সমাপ্তি ও রাখী উৎসব।' });
+    if (lunarMonthIndex === 4 && isFirstDayOfTithi(23)) list.push({ title: 'শ্রীকৃষ্ণ জন্মাষ্টমী', category: 'festival', description: 'ভাদ্র কৃষ্ণা অষ্টমী — শ্রীকৃষ্ণের জন্মোৎসব।' });
+    if (lunarMonthIndex === 4 && isFirstDayOfTithi(4)) list.push({ title: 'শ্রীগণেশ চতুর্থী', category: 'festival', description: 'ভাদ্র শুক্লা চতুর্থী — সিদ্ধিদাতা শ্রীগণেশের পূজা।' });
+    if (lunarMonthIndex === 5 && isFirstDayOfTithi(30)) list.push({ title: 'মহালয়া · পিতৃপক্ষ সমাপ্তি', category: 'amavasya', description: 'মহালয়া অমাবস্যা ও দেবীপক্ষের প্রাক্কাল। মন্দিরে বিশেষ তর্পণ ও চণ্ডীপাঠ।', isTempleSpecial: true });
+    if (lunarMonthIndex === 5 && isFirstDayOfTithi(1)) list.push({ title: 'শারদীয় নবরাত্রি ও দেবীপক্ষ সূচনা · প্রতিপদ', category: 'festival', description: 'শারদীয় নবরাত্রি ও দেবীপক্ষের প্রথম দিবস (ঘটস্থাপন)।' });
+    if (lunarMonthIndex === 5 && isFirstDayOfTithi(6)) list.push({ title: 'দুর্গাপূজা · মহাষষ্ঠী', category: 'festival', description: 'দেবী দুর্গার বোধন, আমন্ত্রণ ও অধিবাস।' });
+    if (lunarMonthIndex === 5 && isFirstDayOfTithi(7)) list.push({ title: 'দুর্গাপূজা · মহাসপ্তমী', category: 'festival', description: 'নবপত্রিকা প্রবেশ ও সপ্তমী বিহিত পূজা।' });
+    if (lunarMonthIndex === 5 && isFirstDayOfTithi(8)) list.push({ title: 'দুর্গাপূজা · মহাষ্টমী ও সন্ধিপূজা', category: 'festival', description: 'মহাষ্টমী অঞ্জলি ও সন্ধিপূজার পুণ্যতিথি।' });
+    if (lunarMonthIndex === 5 && isFirstDayOfTithi(9)) list.push({ title: 'দুর্গাপূজা · মহানবমী', category: 'festival', description: 'মহানবমী হোম ও বিহিত পূজা।' });
+    if (lunarMonthIndex === 5 && isFirstDayOfTithi(10)) list.push({ title: 'বিজয়া দশমী', category: 'festival', description: 'দশমী বিহিত পূজা, সিঁদুর খেলা ও শুভ বিজয়া।' });
+    if (lunarMonthIndex === 5 && isFirstDayOfTithi(15)) list.push({ title: 'কোজাগরী লক্ষ্মী পূজা ও শারদ পূর্ণিমা', category: 'purnima', description: 'শারদ পূর্ণিমায় শ্রীশ্রী লক্ষ্মী দেবীর আরাধনা।' });
+    if (lunarMonthIndex === 6 && isFirstDayOfTithi(29)) list.push({ title: 'ভূতেচতুর্দশী', category: 'brata', description: 'চৌদ্দ শাক ও চৌদ্দ প্রদীপ প্রজ্বালনের তিথি।' });
+    if (lunarMonthIndex === 6 && isFirstNishitaOfTithi(30)) {
       list.push({ title: 'শ্রীশ্রী শ্যামা কালী পূজা ও দীপাবলি', category: 'temple_puja', description: 'কার্তিক অমাবস্যায় নিশীথ কালে শ্রীশ্রী বুড়ি কালী মাতার মহাসমারোহ পূজা ও দীপোৎসব।', isTempleSpecial: true });
     }
-    if (lunarMonthIndex === 6 && tithiNum === 2) list.push({ title: 'ভ্রাতৃদ্বিতীয়া (ভাইফোঁটা)', category: 'festival', description: 'কার্তিক শুক্লা দ্বিতীয়া — ভ্রাতৃ-ভগিনীর পুণ্য পার্বণ।' });
-    if (lunarMonthIndex === 6 && tithiNum === 9) list.push({ title: 'জগদ্ধাত্রী পূজা (মহা নবমী)', category: 'festival', description: 'কার্তিক শুক্লা নবমীতে শ্রীশ্রী জগদ্ধাত্রী মাতার পূজা।' });
-    if (lunarMonthIndex === 6 && tithiNum === 15) list.push({ title: 'রাস পূর্ণিমা (রাসযাত্রা)', category: 'purnima', description: 'কার্তিকী পূর্ণিমা ও শ্রীকৃষ্ণের রাস উৎসব।' });
-    if (lunarMonthIndex === 9 && tithiNum === 5) list.push({ title: 'সরস্বতী পূজা (শ্রীপঞ্চমী)', category: 'festival', description: 'মাঘ শুক্লা পঞ্চমী — বিদ্যা ও সংগীতের দেবী সরস্বতী পূজা।' });
-    if (lunarMonthIndex === 9 && tithiNum === 15) list.push({ title: 'মাঘী পূর্ণিমা', category: 'purnima', description: 'মাঘ মাসের পুণ্য পূর্ণিমা ও গঙ্গাস্নান।' });
-    const isShivaratriNishita =
-      lunarMonthIndex === 10 &&
-      (nightTithiNum === 29 || (tithiNum === 29 && prevNightTithiNum !== 29));
-    if (isShivaratriNishita) list.push({ title: 'মহাশিবরাত্রি', category: 'brata', description: 'ফাল্গুন কৃষ্ণা চতুর্দশী — দেবাদিদেব মহাদেবের পুণ্য রাত্রি ও ব্রত।' });
-    if (lunarMonthIndex === 10 && tithiNum === 15) list.push({ title: 'দোলযাত্রা (দোল পূর্ণিমা)', category: 'purnima', description: 'ফাল্গুনী পূর্ণিমা, গৌর পূর্ণিমা ও আবির উৎসব।' });
-    if (lunarMonthIndex === 11 && tithiNum === 8) list.push({ title: 'অন্নপূর্ণা পূজা ও বাসন্তী অষ্টমী', category: 'festival', description: 'চৈত্র শুক্লা অষ্টমীতে দেবী অন্নপূর্ণা ও বাসন্তী পূজা।' });
-    if (lunarMonthIndex === 11 && tithiNum === 9) list.push({ title: 'রাম নবমী', category: 'festival', description: 'চৈত্র শুক্লা নবমী — মর্যাদা পুরুষোত্তম শ্রীভগবান রামের জন্মোৎসব।' });
+    if (lunarMonthIndex === 6 && isFirstDayOfTithi(2)) list.push({ title: 'ভ্রাতৃদ্বিতীয়া (ভাইফোঁটা)', category: 'festival', description: 'কার্তিক শুক্লা দ্বিতীয়া — ভ্রাতৃ-ভগিনীর পুণ্য পার্বণ।' });
+    if (lunarMonthIndex === 6 && isFirstDayOfTithi(9)) list.push({ title: 'জগদ্ধাত্রী পূজা (মহা নবমী)', category: 'festival', description: 'কার্তিক শুক্লা নবমীতে শ্রীশ্রী জগদ্ধাত্রী মাতার পূজা।' });
+    if (lunarMonthIndex === 6 && isFirstDayOfTithi(15)) list.push({ title: 'রাস পূর্ণিমা (রাসযাত্রা)', category: 'purnima', description: 'কার্তিকী পূর্ণিমা ও শ্রীকৃষ্ণের রাস উৎসব।' });
+    if (lunarMonthIndex === 9 && isFirstNishitaOfTithi(29)) list.push({ title: 'রটন্তী কালী পূজা', category: 'temple_puja', description: 'মাঘ কৃষ্ণা চতুর্দশীর নিশীথ কালে শ্রীশ্রী রটন্তী কালী পূজা।', isTempleSpecial: true });
+    if (lunarMonthIndex === 9 && isFirstDayOfTithi(5)) list.push({ title: 'সরস্বতী পূজা (বসন্ত পঞ্চমী)', category: 'festival', description: 'মাঘ শুক্লা পঞ্চমী — বিদ্যা ও সংগীতের দেবী সরস্বতী পূজা।' });
+    if (lunarMonthIndex === 9 && isFirstDayOfTithi(15)) list.push({ title: 'মাঘী পূর্ণিমা', category: 'purnima', description: 'মাঘ মাসের পুণ্য পূর্ণিমা ও গঙ্গাস্নান।' });
+    if (lunarMonthIndex === 10 && isFirstNishitaOfTithi(29)) list.push({ title: 'মহাশিবরাত্রি', category: 'brata', description: 'ফাল্গুন কৃষ্ণা চতুর্দশী — দেবাদিদেব মহাদেবের পুণ্য রাত্রি ও ব্রত।' });
+    if (lunarMonthIndex === 10 && isFirstDayOfTithi(15)) list.push({ title: 'দোলযাত্রা (দোল পূর্ণিমা ও হোলি)', category: 'purnima', description: 'ফাল্গুনী পূর্ণিমা, গৌর পূর্ণিমা ও আবির উৎসব।' });
+    if (lunarMonthIndex === 11 && isFirstDayOfTithi(1)) list.push({ title: 'চৈত্র নবরাত্রি ও বাসন্তী পূজা সূচনা', category: 'festival', description: 'চৈত্র শুক্লা প্রতিপদ — বাসন্তী নবরাত্রি উৎসব সূচনা।' });
+    if (lunarMonthIndex === 11 && isFirstDayOfTithi(8)) list.push({ title: 'অন্নপূর্ণা পূজা ও বাসন্তী মহাষ্টমী', category: 'festival', description: 'চৈত্র শুক্লা অষ্টমীতে দেবী অন্নপূর্ণা ও বাসন্তী পূজা।' });
+    if (lunarMonthIndex === 11 && isFirstDayOfTithi(9)) list.push({ title: 'রাম নবমী', category: 'festival', description: 'চৈত্র শুক্লা নবমী — মর্যাদা পুরুষোত্তম শ্রীভগবান রামের জন্মোৎসব।' });
   }
 
-  const isAmavasyaPujaDay =
-    nightTithiNum === 30 || (tithiNum === 30 && prevNightTithiNum !== 30);
-  if (isAmavasyaPujaDay && !list.some((x) => x.category === 'amavasya' || x.category === 'temple_puja')) {
+  if (isFirstDayOfTithi(30) && !list.some((x) => x.category === 'amavasya' || x.category === 'temple_puja')) {
     list.push({
       title: `${BENGALI_MONTHS[lunarMonthIndex]} অমাবস্যা · কালী মাতার বিশেষ পূজা`,
       category: 'amavasya',
       description: 'প্রতি অমাবস্যায় শ্রীশ্রী বুড়ি কালী মাতা মন্দিরে বিশেষ পূজা, পুষ্পাঞ্জলি ও আরতি অনুষ্ঠিত হয়।',
       isTempleSpecial: true,
     });
-  } else if (tithiNum === 15 && prevNightTithiNum !== 15 && !list.some((x) => x.category === 'purnima')) {
+  } else if (isFirstDayOfTithi(15) && !list.some((x) => x.category === 'purnima')) {
     list.push({ title: `${BENGALI_MONTHS[lunarMonthIndex]} পূর্ণিমা · সত্যনারায়ণ পূজা`, category: 'purnima', description: 'পুণ্য পূর্ণিমা তিথি ও সন্ধ্যায় বিশেষ আরতি।' });
-  } else if ((tithiNum === 11 || tithiNum === 26) && prevNightTithiNum !== tithiNum) {
+  } else if ((tithiNum === 11 || tithiNum === 26) && prevTithiNum !== tithiNum) {
     list.push({
       title: tithiNum === 11 ? `${BENGALI_MONTHS[lunarMonthIndex]} শুক্লা একাদশী` : `${BENGALI_MONTHS[lunarMonthIndex]} কৃষ্ণা একাদশী`,
       category: 'ekadashi',
@@ -865,7 +870,14 @@ export function computePanjikaDay(
   const tithiNum = tithiIdx + 1;
   const numberInPaksha = isKrishna ? tithiIdx - 14 : tithiIdx + 1;
 
-  // Nishita Kaal (~23:45 IST) tithi for today and previous night (crucial for Kali Puja & Shivaratri)
+  // Yesterday's sunrise tithi for deduplicating two-sunrise tithis
+  const prevYmd = getIstYmd(parseIstDateStart(dateStr) - 86400000);
+  const { sunriseMs: prevSunriseMs } = getSunriseSunset(prevYmd);
+  const prevTithiNum = (Math.floor(getElongationDeg(prevSunriseMs) / 12) % 30) + 1;
+
+  // Evening (~18:30 IST) and Nishita Kaal (~23:45 IST) tithis
+  const eveningMs = parseIstDateStart(dateStr) + 18.5 * 3600 * 1000;
+  const eveningTithiNum = (Math.floor(getElongationDeg(eveningMs) / 12) % 30) + 1;
   const nishitaMs = parseIstDateStart(dateStr) + 23.75 * 3600 * 1000;
   const prevNishitaMs = nishitaMs - 86400000;
   const nightTithiNum = Math.floor(getElongationDeg(nishitaMs) / 12) % 30 + 1;
@@ -878,6 +890,8 @@ export function computePanjikaDay(
     lunarMonthIndex,
     isAdhikMaas,
     tithiNum,
+    prevTithiNum,
+    eveningTithiNum,
     nightTithiNum,
     prevNightTithiNum,
     specialHours,

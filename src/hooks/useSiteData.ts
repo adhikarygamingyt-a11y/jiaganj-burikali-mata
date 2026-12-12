@@ -2,6 +2,8 @@ import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { DEFAULT_CONFIG, mergeConfig } from '@/lib/constants';
 import type { SiteConfig, GalleryItem } from '@/lib/supabase';
+import { syncSiteConfigToFirestore, syncSiteLogoToFirestore } from '@/firebase';
+import { syncSiteConfigToFirestore, syncSiteLogoToFirestore } from '@/firebase';
 
 export function useSiteData() {
   const [config, setConfig] = useState<SiteConfig>(DEFAULT_CONFIG);
@@ -108,6 +110,7 @@ export function useSiteData() {
       .upsert({ id: 1, config: newConfig });
     if (error) throw error;
     setConfig(newConfig);
+    void syncSiteConfigToFirestore(newConfig as unknown as Record<string, unknown>).catch(() => {});
   }, []);
 
   const saveLogo = useCallback(async (data: string) => {
@@ -116,6 +119,7 @@ export function useSiteData() {
       .upsert({ id: 1, data });
     if (error) throw error;
     setLogo(data);
+    void syncSiteLogoToFirestore(data).catch(() => {});
   }, []);
 
   const deleteLogo = useCallback(async () => {

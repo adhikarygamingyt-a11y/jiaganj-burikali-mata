@@ -32,6 +32,21 @@ export function PanjikaPage() {
         <LiveClockBanner variant="public" />
         <PanjikaSection />
       </main>
+
+      <footer>
+        <div className="wrap">
+          <div>
+            <div className="jai">জয় মা বুড়ি কালী</div>
+            <p className="mt-1 text-sm font-medium text-[#e6b250]" data-testid="official-footer-credit">
+              This Website Is Made By Sri Sri Burikali Mata Officials
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <a className="linkbtn" href="/">Home</a>
+            <a className="linkbtn" href="/hours">Temple hours</a>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }
