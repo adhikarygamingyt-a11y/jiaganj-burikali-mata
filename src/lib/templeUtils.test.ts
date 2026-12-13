@@ -122,7 +122,7 @@ describe('constants & config merging + BGM URLs', () => {
 
 describe('userUtils', () => {
   it('masks admin emails cleanly', () => {
-    assert.equal(maskEmail('adhikarygamingyt@gmail.com'), 'a**************t@gmail.com');
+    assert.equal(maskEmail('templeofficial99@gmail.com'), 't**************9@gmail.com');
     assert.equal(maskEmail('ab@temple.org'), 'a*@temple.org');
   });
 });

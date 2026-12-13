@@ -9,8 +9,13 @@
       "youtube.com",
       "youtu.be",
       "*.facebook.com",
+      "m.facebook.com",
+      "appleid.apple.com",
       "*.instagram.com",
       "*.google.com",
+      "accounts.google.com",
+      "*.googleapis.com",
+      "*.firebaseapp.com",
       "maps.google.com",
       "*.supabase.co"
     ]

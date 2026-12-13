@@ -1,6 +1,11 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
-import { supabase } from '@/lib/supabase';
+import {
+  getSessionWithKind,
+  processPendingFirebaseRedirect,
+  supabase,
+  type AuthKind,
+} from '@/lib/supabase';
 
 export type UserRole = 'user' | 'admin' | 'owner' | 'temple_staff';
 export interface Profile {
@@ -12,11 +17,13 @@ export interface Profile {
   status: 'active' | 'inactive';
   created_at: string;
   last_login_at: string | null;
+  providers?: string[];
 }
 
 interface AuthContextValue {
   user: User | null;
   profile: Profile | null;
+  authKind: AuthKind | null;
   loading: boolean;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -54,11 +61,13 @@ async function recordLogin(currentUser: User) {
   try {
     const response = await fetch('https://ipapi.co/json/');
     if (response.ok) {
-      const data = await response.json() as { city?: string; country_name?: string; ip?: string };
+      const data = (await response.json()) as { city?: string; country_name?: string; ip?: string };
       location = [data.city, data.country_name].filter(Boolean).join(', ') || location;
       ip = data.ip || ip;
     }
-  } catch { /* metadata is best effort */ }
+  } catch {
+    /* metadata is best effort */
+  }
   await supabase.from('login_history').insert({
     user_id: currentUser.id,
     device_type: deviceType(),
@@ -72,16 +81,24 @@ async function recordLogin(currentUser: User) {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [authKind, setAuthKind] = useState<AuthKind | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const loadProfile = async (currentUser: User | null) => {
-    if (!currentUser) { setProfile(null); return; }
+  const loadProfile = async (currentUser: User | null, currentKind?: AuthKind | null) => {
+    if (!currentUser) {
+      setProfile(null);
+      setAuthKind(null);
+      return;
+    }
     const { data } = await supabase
       .from('profiles')
       .select('*')
       .eq('id', currentUser.id)
       .maybeSingle();
 
+    if (currentKind !== undefined) {
+      setAuthKind(currentKind);
+    }
     if (data) {
       setProfile(data as Profile);
     } else {
@@ -100,32 +117,58 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
+    void (async () => {
+      await processPendingFirebaseRedirect().catch(() => false);
+      const { session, authKind: kind } = await getSessionWithKind();
       if (!mounted) return;
       setUser(session?.user ?? null);
-      await loadProfile(session?.user ?? null);
+      setAuthKind(kind);
+      await loadProfile(session?.user ?? null, kind);
       if (mounted) setLoading(false);
-    });
+    })();
 
     const { data: listener } = supabase.auth.onAuthStateChange((event, session: Session | null) => {
       void (async () => {
-        setUser(session?.user ?? null);
-        await loadProfile(session?.user ?? null);
-        if (event === 'SIGNED_IN' && session?.user) await recordLogin(session.user);
+        if (!session?.user) {
+          setUser(null);
+          setProfile(null);
+          setAuthKind(null);
+          return;
+        }
+        const info = await getSessionWithKind();
+        if (!mounted) return;
+        setUser(session.user);
+        setAuthKind(info.authKind);
+        await loadProfile(session.user, info.authKind);
+        if (event === 'SIGNED_IN' && session.user) await recordLogin(session.user);
       })();
     });
 
-    return () => { mounted = false; listener.subscription.unsubscribe(); };
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
   return (
-    <AuthContext.Provider value={{
-      user,
-      profile,
-      loading,
-      signOut: () => supabase.auth.signOut().then(() => undefined),
-      refreshProfile: () => loadProfile(user),
-    }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        profile,
+        authKind,
+        loading,
+        signOut: async () => {
+          await supabase.auth.signOut();
+          setUser(null);
+          setProfile(null);
+          setAuthKind(null);
+        },
+        refreshProfile: async () => {
+          const info = await getSessionWithKind();
+          await loadProfile(user, info.authKind);
+        },
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

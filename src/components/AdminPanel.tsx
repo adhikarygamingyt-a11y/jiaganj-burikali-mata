@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { supabase } from '@/lib/supabase';
+import { adminSignIn, invokeEdgeFunction, supabase } from '@/lib/supabase';
 import type { FeedbackEntry, SiteConfig, GalleryItem } from '@/lib/supabase';
-import { ADMIN_EMAILS, safeUrl, shrinkImage, MAPQ, DEFAULT_CONFIG } from '@/lib/constants';
+import { safeUrl, shrinkImage, MAPQ, DEFAULT_CONFIG } from '@/lib/constants';
 
 type TabName = 'site' | 'contact' | 'photos' | 'videos' | 'near' | 'about' | 'inbox';
 
@@ -52,41 +52,47 @@ export function AdminPanel({
     }
   }, [open, config, logo]);
 
-  // Check auth state
+  // Check auth state via backend admin-auth whoami (never client email lists)
   useEffect(() => {
     if (!open) return;
-    (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user?.email) {
-        const email = session.user.email.toLowerCase();
-        setUserEmail(email);
-        if (ADMIN_EMAILS.includes(email)) {
-          setIsAdmin(true);
-          setLoginErr('');
-        }
+    let active = true;
+    const verify = async () => {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!active) return;
+      if (!session) {
+        setUserEmail('');
+        setIsAdmin(false);
+        setAuthChecked(true);
+        return;
+      }
+      setUserEmail(session.user?.email || '');
+      const resp = await invokeEdgeFunction<{ authorized?: boolean }>(
+        'admin-auth',
+        { action: 'whoami' },
+        session.access_token
+      );
+      if (!active) return;
+      if (resp.ok && resp.data?.authorized) {
+        setIsAdmin(true);
+        setLoginErr('');
+      } else {
+        setIsAdmin(false);
       }
       setAuthChecked(true);
-    })();
+    };
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      (async () => {
-        if (session?.user?.email) {
-          const email = session.user.email.toLowerCase();
-          setUserEmail(email);
-          if (ADMIN_EMAILS.includes(email)) {
-            setIsAdmin(true);
-            setLoginErr('');
-          } else {
-            setIsAdmin(false);
-          }
-        } else {
-          setUserEmail('');
-          setIsAdmin(false);
-        }
-      })();
+    void verify();
+
+    const { data: sub } = supabase.auth.onAuthStateChange(() => {
+      void verify();
     });
 
-    return () => sub.subscription.unsubscribe();
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
   }, [open]);
 
   // Load inbox when tab is inbox
@@ -103,22 +109,12 @@ export function AdminPanel({
   }, [activeTab, isAdmin]);
 
   const handleSignIn = async (email: string, password: string) => {
-    setLoginErr('Signing in...');
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) {
-      setLoginErr(error.message);
+    setLoginErr('Verifying credentials...');
+    const res = await adminSignIn({ email, password });
+    if (!res.ok) {
+      setLoginErr(res.error || 'Invalid email or password.');
     } else {
       setLoginErr('');
-    }
-  };
-
-  const handleSignUp = async (email: string, password: string) => {
-    setLoginErr('Creating account...');
-    const { error } = await supabase.auth.signUp({ email, password });
-    if (error) {
-      setLoginErr(error.message);
-    } else {
-      setLoginErr('Account created. If your email is on the admin list, you can now sign in.');
     }
   };
 
@@ -233,12 +229,11 @@ export function AdminPanel({
             <div className="verify">
               <h3>Admin login</h3>
               <p className="hint">
-                Sign in with an admin email to edit the website. If you don't have an account yet,
-                create one with an email on the admin list.
+                Authorized administrators sign in exclusively with private email and password.
               </p>
-              <LoginBox onSignIn={handleSignIn} onSignUp={handleSignUp} err={loginErr} />
-              {authChecked && userEmail && !ADMIN_EMAILS.includes(userEmail) && (
-                <p className="err">This account ({userEmail}) is not on the admin list.</p>
+              <LoginBox onSignIn={handleSignIn} err={loginErr} />
+              {authChecked && userEmail && !isAdmin && (
+                <p className="err">Please sign in with authorized administrator credentials.</p>
               )}
             </div>
           </div>
@@ -599,11 +594,9 @@ export function AdminPanel({
 
 function LoginBox({
   onSignIn,
-  onSignUp,
   err,
 }: {
   onSignIn: (email: string, password: string) => void;
-  onSignUp: (email: string, password: string) => void;
   err: string;
 }) {
   const [email, setEmail] = useState('');
@@ -619,17 +612,15 @@ function LoginBox({
     >
       <label>
         Admin email
-        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="you@example.com" />
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="admin@example.com" />
       </label>
       <label>
         Password
         <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required placeholder="Password" />
       </label>
-      <div style={{ display: 'flex', gap: '0.7rem', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: '0.7rem', flexWrap: 'wrap', alignItems: 'center' }}>
         <button className="btn solid" type="submit">Sign in</button>
-        <button className="btn" type="button" onClick={() => onSignUp(email, password)}>
-          Create account
-        </button>
+        <a className="btn" href="/login">Forgot password?</a>
       </div>
       <p className="err">{err}</p>
     </form>

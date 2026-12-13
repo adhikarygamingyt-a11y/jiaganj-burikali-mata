@@ -87,7 +87,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "fe962ff68b4fd77a321600c12f7ac9e5"
   }, {
     "url": "index.html",
-    "revision": "82c95fedb01e8aca1cc80892f9202238"
+    "revision": "53ba9f2696c98cffc9b6c906022c9461"
   }, {
     "url": "icon-512.png",
     "revision": "ba05dd532aa0a90675e0db0cebfcf6f3"
@@ -116,19 +116,19 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "audio/aarti-chimes-bgm.mp3",
     "revision": "dccd6131a4448909e164b0b8e2968741"
   }, {
-    "url": "assets/web-DKAosr8a.js",
+    "url": "assets/web-Dd9mZqKv.js",
     "revision": null
   }, {
-    "url": "assets/web-CTe97708.js",
+    "url": "assets/web-CJZE_0Vv.js",
     "revision": null
   }, {
-    "url": "assets/web-BYSaCZpT.js",
+    "url": "assets/web-B2P5XXR6.js",
     "revision": null
   }, {
-    "url": "assets/index-DyZVHXqt.css",
+    "url": "assets/index-D63cwnUp.js",
     "revision": null
   }, {
-    "url": "assets/index-Bs3zSlTH.js",
+    "url": "assets/index-B_28DXEK.css",
     "revision": null
   }, {
     "url": "1791452453929.png",

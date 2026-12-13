@@ -1,9 +1,13 @@
 import { createClient, type Session, type User } from '@supabase/supabase-js';
 import {
+  consumeFirebaseRedirectResult,
   isFirebaseConfigured,
+  signInWithAppleFirebase,
+  signInWithFacebookFirebase,
   signInWithGoogleFirebase,
   signOutFirebase,
   syncFirebaseUserRecords,
+  type FirebaseSocialProvider,
 } from '@/firebase';
 
 export type { SiteConfig, GalleryItem, FeedbackEntry } from './constants';
@@ -14,6 +18,15 @@ export const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
 const TOKEN_STORAGE_KEY = 'bkm_auth_token';
+const KIND_STORAGE_KEY = 'bkm_auth_kind';
+
+export type AuthKind = 'user' | 'admin';
+
+export interface UserProvidersAvailability {
+  google: { enabled: boolean; mode: 'firebase' };
+  facebook: { enabled: boolean; mode: 'server' | 'firebase' };
+  apple: { enabled: boolean; mode: 'server' | 'firebase' };
+}
 
 function apiUrl(path: string): string {
   return `${apiBaseUrl}${path}`;
@@ -27,12 +40,26 @@ function getStoredToken(): string | null {
   }
 }
 
-function setStoredToken(token: string | null) {
+function setStoredToken(token: string | null, kind?: AuthKind | null) {
   try {
-    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      if (kind) localStorage.setItem(KIND_STORAGE_KEY, kind);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      localStorage.removeItem(KIND_STORAGE_KEY);
+    }
   } catch {
     // ignore storage errors
+  }
+}
+
+export function getStoredAuthKind(): AuthKind | null {
+  try {
+    const val = localStorage.getItem(KIND_STORAGE_KEY);
+    return val === 'admin' || val === 'user' ? val : null;
+  } catch {
+    return null;
   }
 }
 
@@ -239,7 +266,11 @@ class LocalQueryBuilder {
   }
 }
 
-async function fetchLocalSession(): Promise<Session | null> {
+async function fetchLocalSessionInfo(): Promise<{
+  session: Session | null;
+  authKind: AuthKind | null;
+  profile: Record<string, unknown> | null;
+}> {
   try {
     const token = getStoredToken();
     const headers: Record<string, string> = {};
@@ -248,22 +279,146 @@ async function fetchLocalSession(): Promise<Session | null> {
       credentials: 'include',
       headers,
     });
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as { user?: User | null };
+    if (!resp.ok) return { session: null, authKind: null, profile: null };
+    const data = (await resp.json()) as {
+      user?: User | null;
+      profile?: Record<string, unknown> | null;
+      authKind?: AuthKind | null;
+    };
     if (!data.user) {
       setStoredToken(null);
-      return null;
+      return { session: null, authKind: null, profile: null };
     }
+    const kind = data.authKind === 'admin' ? 'admin' : 'user';
+    setStoredToken(token || 'cookie-session', kind);
     return {
-      access_token: token || 'cookie-session',
-      refresh_token: '',
-      expires_in: 604800,
-      token_type: 'bearer',
-      user: data.user,
-    } as Session;
+      session: {
+        access_token: token || 'cookie-session',
+        refresh_token: '',
+        expires_in: 604800,
+        token_type: 'bearer',
+        user: data.user,
+      } as Session,
+      authKind: kind,
+      profile: data.profile ?? null,
+    };
   } catch {
-    return null;
+    return { session: null, authKind: null, profile: null };
   }
+}
+
+async function fetchLocalSession(): Promise<Session | null> {
+  const info = await fetchLocalSessionInfo();
+  return info.session;
+}
+
+export async function fetchUserAuthProviders(): Promise<UserProvidersAvailability> {
+  try {
+    const resp = await fetch(apiUrl('/api/auth/user/providers'), { credentials: 'include' });
+    if (resp.ok) {
+      return (await resp.json()) as UserProvidersAvailability;
+    }
+  } catch {
+    // fall back to Firebase capabilities
+  }
+  return {
+    google: { enabled: isFirebaseConfigured, mode: 'firebase' },
+    facebook: { enabled: isFirebaseConfigured, mode: 'firebase' },
+    apple: { enabled: isFirebaseConfigured, mode: 'firebase' },
+  };
+}
+
+async function exchangeFirebaseSocialLogin(params: {
+  idToken: string;
+  provider: FirebaseSocialProvider;
+  fullName?: string;
+}): Promise<{ ok: boolean; session: Session | null; error?: string }> {
+  const resp = await fetch(apiUrl('/api/auth/firebase-login'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await resp.json().catch(() => ({}))) as {
+    error?: string;
+    session?: Session;
+  };
+  if (!resp.ok || !json.session) {
+    await signOutFirebase();
+    return { ok: false, session: null, error: json.error || 'Sign-in failed.' };
+  }
+  setStoredToken(json.session.access_token, 'user');
+  emitAuth('SIGNED_IN', json.session);
+  return { ok: true, session: json.session };
+}
+
+async function runServerOAuthPopup(provider: 'facebook' | 'apple'): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const popup = window.open(
+    'about:blank',
+    `bkm_oauth_${provider}`,
+    'width=520,height=660,menubar=no,toolbar=no,status=no'
+  );
+  const urlResp = await fetch(apiUrl(`/api/auth/oauth/${provider}/url`), {
+    credentials: 'include',
+  });
+  const urlJson = (await urlResp.json().catch(() => ({}))) as { url?: string; error?: string };
+  if (!urlResp.ok || !urlJson.url) {
+    if (popup && !popup.closed) popup.close();
+    return { ok: false, error: urlJson.error || `${provider} login is unavailable right now.` };
+  }
+
+  if (!popup || popup.closed) {
+    window.location.assign(urlJson.url);
+    return { ok: false, error: `OAUTH_REDIRECT_INITIATED:${provider}` };
+  }
+  popup.location.href = urlJson.url;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: { ok: boolean; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('message', onMessage);
+      window.clearInterval(pollTimer);
+      resolve(res);
+    };
+
+    const completeSessionCheck = async (errMsg?: string) => {
+      const info = await fetchLocalSessionInfo();
+      if (info.session) {
+        emitAuth('SIGNED_IN', info.session);
+        finish({ ok: true });
+      } else {
+        finish({ ok: false, error: errMsg || `${provider} sign-in did not complete.` });
+      }
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const payload = event.data as {
+        type?: string;
+        provider?: string;
+        ok?: boolean;
+        error?: string;
+      } | null;
+      if (!payload || payload.type !== 'BKM_OAUTH_COMPLETE' || payload.provider !== provider) return;
+      if (payload.ok) {
+        void completeSessionCheck();
+      } else {
+        finish({ ok: false, error: payload.error || `${provider} sign-in failed.` });
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    const pollTimer = window.setInterval(() => {
+      if (popup.closed) {
+        void completeSessionCheck('Sign-in window was closed before completing login.');
+      }
+    }, 350);
+  });
 }
 
 const localClient = {
@@ -333,16 +488,16 @@ const localClient = {
       if (!resp.ok) {
         return { data: { user: null, session: null }, error: { message: json.error || 'Sign in failed' } };
       }
-      if (json.session?.access_token) setStoredToken(json.session.access_token);
+      if (json.session?.access_token) setStoredToken(json.session.access_token, 'user');
       emitAuth('SIGNED_IN', json.session ?? null);
       return { data: { user: json.user ?? null, session: json.session ?? null }, error: null };
     },
-    async signUp({ email, password }: { email: string; password: string }) {
+    async signUp({ email, password, fullName }: { email: string; password: string; fullName?: string }) {
       const resp = await fetch(apiUrl('/api/auth/signup'), {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, fullName }),
       });
       const json = (await resp.json().catch(() => ({}))) as {
         error?: string;
@@ -352,52 +507,65 @@ const localClient = {
       if (!resp.ok) {
         return { data: { user: null, session: null }, error: { message: json.error || 'Sign up failed' } };
       }
-      if (json.session?.access_token) setStoredToken(json.session.access_token);
+      if (json.session?.access_token) setStoredToken(json.session.access_token, 'user');
       emitAuth('SIGNED_IN', json.session ?? null);
       return { data: { user: json.user ?? null, session: json.session ?? null }, error: null };
     },
     async signInWithOAuth(opts: { provider: string; options?: unknown }) {
-      if (opts.provider !== 'google') {
+      const provider = opts.provider as FirebaseSocialProvider;
+      if (!['google', 'facebook', 'apple'].includes(provider)) {
         return {
           data: { provider: opts.provider, url: null },
-          error: { message: 'Only Google sign-in is enabled via Firebase Authentication.' },
-        };
-      }
-      if (!isFirebaseConfigured) {
-        return {
-          data: { provider: opts.provider, url: null },
-          error: { message: 'Firebase Authentication is not configured yet.' },
+          error: { message: 'Unsupported sign-in provider.' },
         };
       }
       try {
-        const { user: fbUser, idToken } = await signInWithGoogleFirebase();
-        const resp = await fetch(apiUrl('/api/auth/firebase-login'), {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-        });
-        const json = (await resp.json().catch(() => ({}))) as {
-          error?: string;
-          session?: Session;
-          user?: User;
-          profile?: { role?: 'user' | 'temple_staff' | 'admin' | 'owner' };
-        };
-        if (!resp.ok || !json.session) {
-          await signOutFirebase();
+        const providers = await fetchUserAuthProviders();
+        if (
+          (provider === 'facebook' && providers.facebook.mode === 'server') ||
+          (provider === 'apple' && providers.apple.mode === 'server')
+        ) {
+          const popupRes = await runServerOAuthPopup(provider);
+          if (!popupRes.ok) {
+            return {
+              data: { provider, url: null },
+              error: { message: popupRes.error || `${provider} sign-in failed.` },
+            };
+          }
+          return { data: { provider, url: null }, error: null };
+        }
+
+        if (!isFirebaseConfigured) {
           return {
-            data: { provider: opts.provider, url: null },
-            error: { message: json.error || 'Google sign-in failed.' },
+            data: { provider, url: null },
+            error: { message: 'Authentication is not configured yet.' },
           };
         }
-        setStoredToken(json.session.access_token);
-        void syncFirebaseUserRecords(fbUser, json.profile?.role || 'user');
-        emitAuth('SIGNED_IN', json.session);
-        return { data: { provider: 'google', url: null }, error: null };
+
+        const authResult =
+          provider === 'facebook'
+            ? await signInWithFacebookFirebase()
+            : provider === 'apple'
+              ? await signInWithAppleFirebase()
+              : await signInWithGoogleFirebase();
+
+        const exchanged = await exchangeFirebaseSocialLogin({
+          idToken: authResult.idToken,
+          provider,
+          fullName: authResult.user.displayName || undefined,
+        });
+        if (!exchanged.ok) {
+          return {
+            data: { provider, url: null },
+            error: { message: exchanged.error || 'Sign-in failed.' },
+          };
+        }
+        void syncFirebaseUserRecords(authResult.user);
+        return { data: { provider, url: null }, error: null };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Google sign-in failed';
+        const msg = err instanceof Error ? err.message : `${provider} sign-in failed`;
         return {
-          data: { provider: opts.provider, url: null },
+          data: { provider, url: null },
           error: { message: msg },
         };
       }
@@ -409,7 +577,7 @@ const localClient = {
       emitAuth('SIGNED_OUT', null);
       return { error: null };
     },
-    async updateUser({ password }: { password: string }) {
+    async updateUser({ password, currentPassword }: { password: string; currentPassword?: string }) {
       const token = getStoredToken();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
@@ -417,7 +585,7 @@ const localClient = {
         method: 'POST',
         credentials: 'include',
         headers,
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ password, currentPassword }),
       });
       const json = (await resp.json().catch(() => ({}))) as { error?: string; user?: User };
       if (!resp.ok) {
@@ -474,12 +642,40 @@ export async function invokeEdgeFunction<T = Record<string, unknown>>(
   return { ok: resp.ok, status: resp.status, data };
 }
 
+export async function processPendingFirebaseRedirect(): Promise<boolean> {
+  if (!isFirebaseConfigured) return false;
+  const redirectRes = await consumeFirebaseRedirectResult();
+  if (!redirectRes) return false;
+  const exchanged = await exchangeFirebaseSocialLogin({
+    idToken: redirectRes.idToken,
+    provider: redirectRes.provider,
+    fullName: redirectRes.user.displayName || undefined,
+  });
+  if (exchanged.ok) {
+    void syncFirebaseUserRecords(redirectRes.user);
+    return true;
+  }
+  return false;
+}
+
+export async function getSessionWithKind(): Promise<{
+  session: Session | null;
+  authKind: AuthKind | null;
+}> {
+  if (isSupabaseConfigured) {
+    const { data } = await supabase.auth.getSession();
+    return { session: data.session ?? null, authKind: data.session ? 'user' : null };
+  }
+  const info = await fetchLocalSessionInfo();
+  return { session: info.session, authKind: info.authKind };
+}
+
 export async function checkNeedsOwnerSetup(): Promise<boolean> {
   if (isSupabaseConfigured) return false;
   try {
-    const resp = await fetch(apiUrl('/api/auth/session'), { credentials: 'include' });
-    const data = (await resp.json().catch(() => null)) as { needsOwnerSetup?: boolean } | null;
-    return Boolean(data?.needsOwnerSetup);
+    const resp = await fetch(apiUrl('/api/auth/admin/setup-status'), { credentials: 'include' });
+    const data = (await resp.json().catch(() => null)) as { setupRequired?: boolean } | null;
+    return Boolean(data?.setupRequired);
   } catch {
     return false;
   }
@@ -490,7 +686,7 @@ export async function bootstrapOwnerAccount(params: {
   password: string;
   fullName?: string;
 }): Promise<{ ok: boolean; error?: string }> {
-  const resp = await fetch(apiUrl('/api/auth/bootstrap-owner'), {
+  const resp = await fetch(apiUrl('/api/auth/admin/bootstrap-owner'), {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -503,7 +699,96 @@ export async function bootstrapOwnerAccount(params: {
   if (!resp.ok) {
     return { ok: false, error: json.error || 'Could not initialize Owner account.' };
   }
-  if (json.session?.access_token) setStoredToken(json.session.access_token);
+  if (json.session?.access_token) setStoredToken(json.session.access_token, 'admin');
   emitAuth('SIGNED_IN', json.session ?? null);
+  return { ok: true };
+}
+
+export async function adminSignIn(params: {
+  email: string;
+  password: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (isSupabaseConfigured) {
+    const { error } = await supabase.auth.signInWithPassword(params);
+    return error ? { ok: false, error: error.message } : { ok: true };
+  }
+  const resp = await fetch(apiUrl('/api/auth/admin/login'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await resp.json().catch(() => ({}))) as {
+    error?: string;
+    session?: Session;
+  };
+  if (!resp.ok || !json.session) {
+    return { ok: false, error: json.error || 'Invalid email or password.' };
+  }
+  setStoredToken(json.session.access_token, 'admin');
+  emitAuth('SIGNED_IN', json.session);
+  return { ok: true };
+}
+
+export async function adminForgotPassword(email: string): Promise<{ ok: boolean; message: string }> {
+  const resp = await fetch(apiUrl('/api/auth/admin/forgot-password'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  const json = (await resp.json().catch(() => ({}))) as { message?: string; error?: string };
+  if (!resp.ok) {
+    return { ok: false, message: json.error || 'Could not process reset request.' };
+  }
+  return {
+    ok: true,
+    message:
+      json.message ||
+      'If that administrator email is registered, password reset instructions have been issued.',
+  };
+}
+
+export async function adminResetPassword(params: {
+  token: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const resp = await fetch(apiUrl('/api/auth/admin/reset-password'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await resp.json().catch(() => ({}))) as {
+    error?: string;
+    session?: Session;
+  };
+  if (!resp.ok) {
+    return { ok: false, error: json.error || 'Could not reset password.' };
+  }
+  if (json.session?.access_token) {
+    setStoredToken(json.session.access_token, 'admin');
+    emitAuth('SIGNED_IN', json.session);
+  }
+  return { ok: true };
+}
+
+export async function adminChangePassword(params: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const resp = await fetch(apiUrl('/api/auth/admin/change-password'), {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: JSON.stringify(params),
+  });
+  const json = (await resp.json().catch(() => ({}))) as { error?: string };
+  if (!resp.ok) {
+    return { ok: false, error: json.error || 'Could not update admin password.' };
+  }
   return { ok: true };
 }

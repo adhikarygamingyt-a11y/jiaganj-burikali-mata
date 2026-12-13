@@ -61,7 +61,33 @@ import {
   type DonationStatus,
   type PaymentApp,
 } from './server/donations';
-import { ADMIN_EMAILS, DEFAULT_CONFIG, safeAudioUrl } from './src/lib/constants';
+import { DEFAULT_CONFIG, safeAudioUrl } from './src/lib/constants';
+import {
+  consumePasswordResetToken,
+  createPasswordResetToken,
+  findAuthorizedAdminEntry,
+  isApplePrivateRelayEmail,
+  isAuthorizedAdminSession,
+  isValidEmail,
+  normalizeEmail,
+  resolveOrCreateOAuthUser,
+  sanitizeUserProfile,
+  signSessionToken,
+  validateStrongAdminPassword,
+  verifySessionToken,
+  type OAuthProviderName,
+  type SessionTokenKind,
+} from './server/auth';
+import {
+  OAUTH_STATE_COOKIE_NAME,
+  buildAppleClientSecretJwt,
+  consumeOAuthState,
+  createOAuthState,
+  getAppUrl,
+  getOAuthRedirectUri,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+} from './server/oauthHelpers';
 import firebaseAppletConfig from './firebase-applet-config.json';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -84,12 +110,21 @@ async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
   return certs;
 }
 
+function mapFirebaseSignInProvider(rawProvider?: string): OAuthProviderName {
+  const lower = String(rawProvider || '').toLowerCase();
+  if (lower.includes('facebook')) return 'facebook';
+  if (lower.includes('apple')) return 'apple';
+  return 'google';
+}
+
 async function verifyFirebaseIdToken(idToken: string): Promise<{
   uid: string;
   email: string;
   emailVerified: boolean;
   name: string | null;
   picture: string | null;
+  provider: OAuthProviderName;
+  isPrivateRelay: boolean;
 }> {
   const parts = idToken.split('.');
   if (parts.length !== 3) throw new Error('Malformed Firebase token');
@@ -107,6 +142,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{
     email_verified?: boolean;
     name?: string;
     picture?: string;
+    firebase?: { sign_in_provider?: string };
   };
   const projectId = firebaseAppletConfig.projectId;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -116,6 +152,8 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{
   if (!payload.exp || payload.exp <= nowSec) {
     throw new Error('Firebase token has expired');
   }
+
+  const provider = mapFirebaseSignInProvider(payload.firebase?.sign_in_provider);
 
   let verified = false;
   if (header.alg === 'RS256' && header.kid) {
@@ -143,16 +181,30 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{
     );
     if (lookupResp.ok) {
       const lookupData = (await lookupResp.json()) as {
-        users?: { localId?: string; email?: string; emailVerified?: boolean; displayName?: string; photoUrl?: string }[];
+        users?: {
+          localId?: string;
+          email?: string;
+          emailVerified?: boolean;
+          displayName?: string;
+          photoUrl?: string;
+          providerUserInfo?: { providerId?: string }[];
+        }[];
       };
       const u = lookupData.users?.[0];
       if (u && u.localId === payload.sub) {
+        const lookupEmail = normalizeEmail(u.email || payload.email || '');
+        const resolvedProvider =
+          mapFirebaseSignInProvider(payload.firebase?.sign_in_provider || u.providerUserInfo?.[0]?.providerId);
+        // Facebook Graph API does not always flag email_verified=true in Firebase claims when email permission is granted
+        const emailVerified = Boolean(u.emailVerified || (resolvedProvider === 'facebook' && Boolean(lookupEmail)));
         return {
           uid: u.localId,
-          email: String(u.email || payload.email || '').trim().toLowerCase(),
-          emailVerified: Boolean(u.emailVerified),
+          email: lookupEmail,
+          emailVerified,
           name: u.displayName || payload.name || null,
           picture: u.photoUrl || payload.picture || null,
+          provider: resolvedProvider,
+          isPrivateRelay: isApplePrivateRelayEmail(lookupEmail),
         };
       }
     }
@@ -162,12 +214,16 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{
     throw new Error('Could not verify Firebase ID token signature');
   }
 
+  const email = normalizeEmail(payload.email || '');
+  const emailVerified = Boolean(payload.email_verified || (provider === 'facebook' && Boolean(email)));
   return {
     uid: payload.sub,
-    email: String(payload.email || '').trim().toLowerCase(),
-    emailVerified: Boolean(payload.email_verified),
+    email,
+    emailVerified,
     name: payload.name || null,
     picture: payload.picture || null,
+    provider,
+    isPrivateRelay: isApplePrivateRelayEmail(email),
   };
 }
 
@@ -185,30 +241,18 @@ function broadcastRealtime(table: string, event: 'INSERT' | 'UPDATE' | 'DELETE',
   }
 }
 
-function signToken(payload: { sub: string; email: string; exp: number }): string {
-  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
-  return `${body}.${sig}`;
+function signToken(payload: {
+  sub: string;
+  email: string;
+  kind: SessionTokenKind;
+  authMethod: 'password' | OAuthProviderName;
+  exp?: number;
+}): string {
+  return signSessionToken(payload, SESSION_SECRET);
 }
 
-function verifyToken(token: string): { sub: string; email: string; exp: number } | null {
-  try {
-    const [body, sig] = token.split('.');
-    if (!body || !sig) return null;
-    const expected = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
-    const a = Buffer.from(sig);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-    const decoded = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as {
-      sub: string;
-      email: string;
-      exp: number;
-    };
-    if (!decoded?.sub || !decoded?.exp || Date.now() > decoded.exp) return null;
-    return decoded;
-  } catch {
-    return null;
-  }
+function verifyToken(token: string) {
+  return verifySessionToken(token, SESSION_SECRET);
 }
 
 function parseCookies(req: Request): Record<string, string> {
@@ -223,7 +267,14 @@ function parseCookies(req: Request): Record<string, string> {
   return out;
 }
 
-function getAuthUser(req: Request): { profile: DbProfile; email: string } | null {
+function getAuthUser(
+  req: Request
+): {
+  profile: DbProfile;
+  email: string;
+  tokenKind: SessionTokenKind;
+  authMethod: 'password' | OAuthProviderName;
+} | null {
   const auth = req.headers.authorization;
   let token = '';
   if (auth && auth.startsWith('Bearer ')) {
@@ -237,41 +288,59 @@ function getAuthUser(req: Request): { profile: DbProfile; email: string } | null
   const db = loadDb();
   const profile = db.profiles.find((p) => p.id === decoded.sub);
   if (!profile || profile.status !== 'active') return null;
-  return { profile, email: profile.email.toLowerCase() };
+  return {
+    profile,
+    email: profile.email.toLowerCase(),
+    tokenKind: decoded.kind,
+    authMethod: decoded.authMethod,
+  };
 }
 
-function sanitizeProfile(p: DbProfile) {
-  const { password_hash: _ignored, ...rest } = p;
-  return rest;
+function sanitizeProfile(p: DbProfile, viewerIsAdmin = false) {
+  return sanitizeUserProfile(p, viewerIsAdmin);
 }
 
-function isAuthorizedAdmin(db: DbState, profile: DbProfile | null): { authorized: boolean; role: 'owner' | 'admin' | null } {
-  if (!profile || profile.status !== 'active') return { authorized: false, role: null };
-  const email = profile.email.toLowerCase();
-  const acc = db.admin_accounts.find((a) => a.email.toLowerCase() === email);
-  if (acc) return { authorized: true, role: acc.role };
-  if (profile.role === 'owner') return { authorized: true, role: 'owner' };
-  if (profile.role === 'admin') return { authorized: true, role: 'admin' };
-  if (ADMIN_EMAILS.includes(email)) {
-    return { authorized: true, role: email === 'adhikarygamingyt@gmail.com' ? 'owner' : 'admin' };
-  }
-  return { authorized: false, role: null };
+function isAuthorizedAdmin(
+  db: DbState,
+  profile: DbProfile | null,
+  tokenKind?: SessionTokenKind | null
+): { authorized: boolean; role: 'owner' | 'admin' | null } {
+  return isAuthorizedAdminSession(db, profile, tokenKind);
 }
 
-function isStaffOrAdmin(db: DbState, profile: DbProfile | null): boolean {
+function isStaffOrAdmin(
+  db: DbState,
+  profile: DbProfile | null,
+  tokenKind?: SessionTokenKind | null
+): boolean {
   if (!profile || profile.status !== 'active') return false;
-  if (profile.role === 'temple_staff') return true;
-  return isAuthorizedAdmin(db, profile).authorized;
+  if (tokenKind === 'admin' && profile.role === 'temple_staff') return true;
+  return isAuthorizedAdmin(db, profile, tokenKind).authorized;
 }
 
-function setSessionCookie(res: Response, token: string) {
-  const isProd = process.env.NODE_ENV === 'production';
-  res.cookie('bkm_session', token, {
+function isSecureRequest(req: Request): boolean {
+  return Boolean(
+    req.secure ||
+      req.headers['x-forwarded-proto'] === 'https' ||
+      process.env['NODE_ENV'] === 'production' ||
+      (process.env['APP_URL'] || '').startsWith('https://')
+  );
+}
+
+function getSessionCookieOptions(req: Request) {
+  const secure = isSecureRequest(req);
+  return {
     httpOnly: true,
-    sameSite: isProd ? 'none' : 'lax',
-    secure: isProd,
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    sameSite: (secure ? 'none' : 'lax') as 'none' | 'lax',
+    secure,
     path: '/',
+  };
+}
+
+function setSessionCookie(res: Response, req: Request, token: string) {
+  res.cookie('bkm_session', token, {
+    ...getSessionCookieOptions(req),
+    maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 }
 
@@ -371,6 +440,7 @@ export async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '12mb' }));
+  app.use(express.urlencoded({ extended: false }));
 
   app.use((req, res, next) => {
     const origin = req.headers.origin;
@@ -413,96 +483,161 @@ export async function createServer() {
     });
   });
 
-  // ─── Auth Routes ────────────────────────────────────────────────────────────
+  // ─── Auth Routes (Strictly Separated User vs Private Admin) ─────────────────
   app.get('/api/auth/session', (req, res) => {
     const db = loadDb();
     const auth = getAuthUser(req);
-    const hasAnyPasswordAccount = db.profiles.some((p) => Boolean(p.password_hash));
+    const adminCheck = auth ? isAuthorizedAdmin(db, auth.profile, auth.tokenKind) : { authorized: false, role: null };
     res.json({
-      user: auth ? { id: auth.profile.id, email: auth.profile.email, user_metadata: { full_name: auth.profile.full_name, avatar_url: auth.profile.avatar_url } } : null,
-      profile: auth ? sanitizeProfile(auth.profile) : null,
-      needsOwnerSetup: !hasAnyPasswordAccount,
+      user: auth
+        ? {
+            id: auth.profile.id,
+            email: auth.profile.email,
+            user_metadata: {
+              full_name: auth.profile.full_name,
+              avatar_url: auth.profile.avatar_url,
+            },
+          }
+        : null,
+      profile: auth ? sanitizeProfile(auth.profile, adminCheck.authorized) : null,
+      authKind: auth ? auth.tokenKind : null,
     });
   });
 
-  app.post('/api/auth/bootstrap-owner', (req, res) => {
+  app.get('/api/auth/user/providers', (_req, res) => {
+    const hasFacebookServer = Boolean(
+      process.env['FACEBOOK_APP_ID']?.trim() && process.env['FACEBOOK_APP_SECRET']?.trim()
+    );
+    const hasAppleServer = Boolean(
+      process.env['APPLE_CLIENT_ID']?.trim() &&
+        process.env['APPLE_TEAM_ID']?.trim() &&
+        process.env['APPLE_KEY_ID']?.trim() &&
+        process.env['APPLE_PRIVATE_KEY']?.trim()
+    );
+    res.json({
+      google: true,
+      facebook: { mode: hasFacebookServer ? 'server' : 'firebase' },
+      apple: { mode: hasAppleServer ? 'server' : 'firebase' },
+    });
+  });
+
+  app.get('/api/auth/admin/setup-status', (_req, res) => {
     const db = loadDb();
-    const hasAnyPasswordAccount = db.profiles.some((p) => Boolean(p.password_hash));
-    if (hasAnyPasswordAccount) {
-      res.status(403).json({ error: 'Owner account is already initialized. Please sign in.' });
+    const hasAnyAdminPassword = db.profiles.some(
+      (p) =>
+        p.account_type !== 'user' &&
+        (p.role === 'owner' || p.role === 'admin') &&
+        Boolean(p.password_hash)
+    );
+    res.json({ setupRequired: !hasAnyAdminPassword });
+  });
+
+  app.post('/api/auth/admin/bootstrap-owner', (req, res) => {
+    const db = loadDb();
+    const hasAnyAdminPassword = db.profiles.some(
+      (p) =>
+        p.account_type !== 'user' &&
+        (p.role === 'owner' || p.role === 'admin') &&
+        Boolean(p.password_hash)
+    );
+    if (hasAnyAdminPassword) {
+      res.status(403).json({ error: 'Administrator setup is already completed. Sign in with email and password.' });
       return;
     }
-    const email = String(req.body?.email || '').trim().toLowerCase();
+    const email = normalizeEmail(req.body?.email);
     const password = String(req.body?.password || '');
-    const fullName = String(req.body?.fullName || '').trim() || 'Temple Owner';
-    if (!email || !email.includes('@')) {
+    const fullName = String(req.body?.fullName || '').trim().slice(0, 120) || 'Temple Administrator';
+    if (!isValidEmail(email)) {
       res.status(400).json({ error: 'Enter a valid email address.' });
       return;
     }
-    const isSeededOwner =
-      db.admin_accounts.some((a) => a.email.toLowerCase() === email && a.role === 'owner') ||
-      email === 'adhikarygamingyt@gmail.com' ||
-      email === 'adhikaryprivetlimited@gmail.com';
-    if (!isSeededOwner) {
-      res.status(403).json({ error: 'Only an authorized Owner email can perform initial setup.' });
+    const adminEntry = findAuthorizedAdminEntry(db, email);
+    if (!adminEntry || adminEntry.role !== 'owner') {
+      res.status(403).json({ error: 'Invalid credentials or insufficient permissions.' });
       return;
     }
-    if (password.length < 6) {
-      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    const pwCheck = validateStrongAdminPassword(password);
+    if (!pwCheck.ok) {
+      res.status(400).json({ error: pwCheck.error });
       return;
     }
     const now = new Date().toISOString();
-    const id = crypto.randomUUID();
-    const acc = db.admin_accounts.find((a) => a.email.toLowerCase() === email);
-    if (!acc) {
+    if (!db.admin_accounts.some((a) => a.email.toLowerCase() === email)) {
       db.admin_accounts.push({ email, role: 'owner', created_by: null, created_at: now });
-    } else {
-      acc.role = 'owner';
     }
-    const profile: DbProfile = {
-      id,
-      email,
-      full_name: fullName,
-      avatar_url: null,
-      role: 'owner',
-      status: 'active',
-      created_at: now,
-      last_login_at: now,
-      password_hash: hashPassword(password),
-    };
-    db.profiles.push(profile);
-    db.admins.push({ id: crypto.randomUUID(), profile_id: id, role: 'owner', created_by: null, created_at: now });
+    let profile = db.profiles.find((p) => p.email.toLowerCase() === email && p.account_type !== 'user');
+    if (!profile) {
+      const id = `adm_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      profile = {
+        id,
+        email,
+        full_name: fullName,
+        avatar_url: null,
+        role: 'owner',
+        account_type: 'admin',
+        status: 'active',
+        created_at: now,
+        last_login_at: now,
+        password_hash: hashPassword(password),
+      };
+      db.profiles.push(profile);
+    } else {
+      profile.role = 'owner';
+      profile.account_type = 'admin';
+      profile.password_hash = hashPassword(password);
+      profile.last_login_at = now;
+    }
+    if (!db.admins.some((a) => a.profile_id === profile!.id)) {
+      db.admins.push({ id: crypto.randomUUID(), profile_id: profile.id, role: 'owner', created_by: null, created_at: now });
+    }
+    logAdminActivity(db, email, 'Completed initial owner password setup');
     saveDb(db);
-    const token = signToken({ sub: id, email, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 });
-    setSessionCookie(res, token);
+    const token = signToken({ sub: profile.id, email, kind: 'admin', authMethod: 'password' });
+    setSessionCookie(res, req, token);
     res.json({
-      session: { access_token: token, user: { id, email, user_metadata: { full_name: fullName } } },
-      user: { id, email, user_metadata: { full_name: fullName } },
-      profile: sanitizeProfile(profile),
+      session: {
+        access_token: token,
+        user: { id: profile.id, email, user_metadata: { full_name: profile.full_name } },
+      },
+      user: { id: profile.id, email, user_metadata: { full_name: profile.full_name } },
+      profile: sanitizeProfile(profile, true),
     });
   });
 
-  app.post('/api/auth/login', (req, res) => {
-    const email = String(req.body?.email || '').trim().toLowerCase();
+  // Private Admin Login — STRICTLY Email & Password ONLY (OAuth cannot log in here)
+  app.post('/api/auth/admin/login', (req, res) => {
+    const email = normalizeEmail(req.body?.email);
     const password = String(req.body?.password || '');
     if (!email || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
     }
     const db = loadDb();
-    const profile = db.profiles.find((p) => p.email.toLowerCase() === email);
-    if (!profile || !profile.password_hash || !verifyPassword(password, profile.password_hash)) {
-      res.status(401).json({ error: 'Invalid login credentials' });
+    const adminEntry = findAuthorizedAdminEntry(db, email);
+    const profile = db.profiles.find(
+      (p) => p.email.toLowerCase() === email && p.account_type !== 'user'
+    );
+
+    // Generic rejection so callers cannot enumerate whether an email is an admin account
+    if (
+      !adminEntry ||
+      !profile ||
+      profile.status !== 'active' ||
+      !profile.password_hash ||
+      !verifyPassword(password, profile.password_hash)
+    ) {
+      res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
-    if (profile.status !== 'active') {
-      res.status(403).json({ error: 'This account is currently inactive.' });
-      return;
-    }
+
+    profile.role = adminEntry.role;
+    profile.account_type = 'admin';
     profile.last_login_at = new Date().toISOString();
+    logAdminActivity(db, email, 'Admin signed in via Email & Password');
     saveDb(db);
-    const token = signToken({ sub: profile.id, email, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 });
-    setSessionCookie(res, token);
+
+    const token = signToken({ sub: profile.id, email, kind: 'admin', authMethod: 'password' });
+    setSessionCookie(res, req, token);
     res.json({
       session: {
         access_token: token,
@@ -517,15 +652,183 @@ export async function createServer() {
         email: profile.email,
         user_metadata: { full_name: profile.full_name, avatar_url: profile.avatar_url },
       },
-      profile: sanitizeProfile(profile),
+      profile: sanitizeProfile(profile, true),
     });
   });
 
-  app.post('/api/auth/signup', (req, res) => {
-    const email = String(req.body?.email || '').trim().toLowerCase();
+  app.post('/api/auth/admin/forgot-password', async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    const db = loadDb();
+    const adminEntry = findAuthorizedAdminEntry(db, email);
+    if (adminEntry) {
+      const { rawToken } = createPasswordResetToken(db, email);
+      saveDb(db);
+      const resetLink = `${getAppUrl()}/login?resetToken=${encodeURIComponent(rawToken)}`;
+      const resendKey = process.env['RESEND_API_KEY']?.trim();
+      if (resendKey) {
+        await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${resendKey}`,
+          },
+          body: JSON.stringify({
+            from: process.env['RESEND_FROM_EMAIL']?.trim() || 'onboarding@resend.dev',
+            to: [email],
+            subject: 'Admin Portal Password Reset — Shri Shri Buri Kali Mata',
+            text: `Use this single-use link within 15 minutes to set your Admin Portal password:\n\n${resetLink}\n\nIf you did not request this, ignore this email.`,
+          }),
+        }).catch(() => {});
+      } else {
+        console.info(`[ADMIN PASSWORD RESET] Issued 15-minute reset link for authorized admin (${email}): ${resetLink}`);
+      }
+    }
+    // Always return non-enumerating generic confirmation
+    res.json({
+      ok: true,
+      message:
+        'If this email belongs to an authorized administrator account, password reset instructions have been issued.',
+    });
+  });
+
+  app.post('/api/auth/admin/reset-password', (req, res) => {
+    const rawToken = String(req.body?.token || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+    const pwCheck = validateStrongAdminPassword(newPassword);
+    if (!pwCheck.ok) {
+      res.status(400).json({ error: pwCheck.error });
+      return;
+    }
+
+    const db = loadDb();
+    const consumed = consumePasswordResetToken(db, rawToken);
+    if (!consumed.ok) {
+      res.status(400).json({ error: consumed.error });
+      return;
+    }
+
+    const adminEntry = findAuthorizedAdminEntry(db, consumed.email);
+    if (!adminEntry) {
+      res.status(403).json({ error: 'This reset token is no longer valid.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    if (!db.admin_accounts.some((a) => a.email.toLowerCase() === consumed.email)) {
+      db.admin_accounts.push({ email: consumed.email, role: adminEntry.role, created_by: null, created_at: now });
+    }
+
+    let profile = db.profiles.find(
+      (p) => p.email.toLowerCase() === consumed.email && p.account_type !== 'user'
+    );
+    if (!profile) {
+      const id = `adm_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      profile = {
+        id,
+        email: consumed.email,
+        full_name: 'Temple Administrator',
+        avatar_url: null,
+        role: adminEntry.role,
+        account_type: 'admin',
+        status: 'active',
+        created_at: now,
+        last_login_at: null,
+        password_hash: hashPassword(newPassword),
+      };
+      db.profiles.push(profile);
+      db.admins.push({ id: crypto.randomUUID(), profile_id: id, role: adminEntry.role, created_by: null, created_at: now });
+    } else {
+      profile.role = adminEntry.role;
+      profile.account_type = 'admin';
+      profile.password_hash = hashPassword(newPassword);
+    }
+
+    logAdminActivity(db, consumed.email, 'Completed admin password reset');
+    saveDb(db);
+    res.json({ success: true, message: 'Password updated successfully. You may now sign in.' });
+  });
+
+  app.post('/api/auth/admin/change-password', (req, res) => {
+    const db = loadDb();
+    const auth = getAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const adminCheck = isAuthorizedAdmin(db, auth.profile, auth.tokenKind);
+    if (!adminCheck.authorized) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    if (auth.profile.password_hash && !verifyPassword(currentPassword, auth.profile.password_hash)) {
+      res.status(400).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    const pwCheck = validateStrongAdminPassword(newPassword);
+    if (!pwCheck.ok) {
+      res.status(400).json({ error: pwCheck.error });
+      return;
+    }
+    auth.profile.password_hash = hashPassword(newPassword);
+    logAdminActivity(db, auth.email, 'Changed admin account password');
+    saveDb(db);
+    res.json({ success: true, message: 'Admin password changed successfully.' });
+  });
+
+  // Regular User Login (Devotee Email & Password — strictly role: 'user')
+  app.post('/api/auth/login', (req, res) => {
+    const email = normalizeEmail(req.body?.email);
     const password = String(req.body?.password || '');
-    const fullName = String(req.body?.fullName || '').trim() || null;
-    if (!email || !email.includes('@')) {
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
+    }
+    const db = loadDb();
+    const profile = db.profiles.find(
+      (p) => p.email.toLowerCase() === email && p.account_type !== 'admin' && p.role === 'user'
+    );
+    if (!profile || !profile.password_hash || !verifyPassword(password, profile.password_hash)) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+    if (profile.status !== 'active') {
+      res.status(403).json({ error: 'This account is currently inactive.' });
+      return;
+    }
+    profile.last_login_at = new Date().toISOString();
+    saveDb(db);
+    const token = signToken({ sub: profile.id, email, kind: 'user', authMethod: 'password' });
+    setSessionCookie(res, req, token);
+    res.json({
+      session: {
+        access_token: token,
+        user: {
+          id: profile.id,
+          email: profile.email,
+          user_metadata: { full_name: profile.full_name, avatar_url: profile.avatar_url },
+        },
+      },
+      user: {
+        id: profile.id,
+        email: profile.email,
+        user_metadata: { full_name: profile.full_name, avatar_url: profile.avatar_url },
+      },
+      profile: sanitizeProfile(profile, false),
+    });
+  });
+
+  // Regular User Sign Up — NEVER grants admin or owner role regardless of email
+  app.post('/api/auth/signup', (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    const password = String(req.body?.password || '');
+    const fullName = String(req.body?.fullName || '').trim().slice(0, 120) || null;
+    if (!isValidEmail(email)) {
       res.status(400).json({ error: 'Enter a valid email address.' });
       return;
     }
@@ -534,105 +837,70 @@ export async function createServer() {
       return;
     }
     const db = loadDb();
-    if (db.profiles.some((p) => p.email.toLowerCase() === email)) {
-      res.status(409).json({ error: 'User already registered' });
+    if (db.profiles.some((p) => p.email.toLowerCase() === email && p.account_type !== 'admin')) {
+      res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
       return;
     }
     const now = new Date().toISOString();
-    const id = crypto.randomUUID();
-    const authEntry = db.admin_accounts.find((a) => a.email.toLowerCase() === email);
-    const role: DbProfile['role'] = authEntry ? authEntry.role : 'user';
+    const id = `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
     const profile: DbProfile = {
       id,
       email,
       full_name: fullName,
       avatar_url: null,
-      role,
+      role: 'user',
+      account_type: 'user',
       status: 'active',
       created_at: now,
       last_login_at: now,
       password_hash: hashPassword(password),
+      oauth_identities: [],
     };
     db.profiles.push(profile);
-    if (authEntry) {
-      db.admins.push({ id: crypto.randomUUID(), profile_id: id, role: authEntry.role, created_by: null, created_at: now });
-    }
     saveDb(db);
-    const token = signToken({ sub: id, email, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 });
-    setSessionCookie(res, token);
+    const token = signToken({ sub: id, email, kind: 'user', authMethod: 'password' });
+    setSessionCookie(res, req, token);
     res.json({
       session: { access_token: token, user: { id, email, user_metadata: { full_name: fullName } } },
       user: { id, email, user_metadata: { full_name: fullName } },
-      profile: sanitizeProfile(profile),
+      profile: sanitizeProfile(profile, false),
     });
   });
 
+  // Regular User Firebase OAuth Login (Google, Facebook, Apple — strictly role: 'user', NEVER Admin)
   app.post('/api/auth/firebase-login', async (req, res) => {
     try {
       const idToken = String(req.body?.idToken || '').trim();
       if (!idToken) {
-        res.status(400).json({ error: 'Firebase ID token is required.' });
+        res.status(400).json({ error: 'Authentication token is required.' });
         return;
       }
       const fb = await verifyFirebaseIdToken(idToken);
-      if (!fb.email || !fb.emailVerified) {
-        res.status(403).json({ error: 'Your Google account email must be verified before signing in.' });
-        return;
-      }
       const db = loadDb();
-      const now = new Date().toISOString();
-      const adminEntry = db.admin_accounts.find((a) => a.email.toLowerCase() === fb.email);
-      const isSeededAdmin = ADMIN_EMAILS.includes(fb.email);
-      const determinedRole: DbProfile['role'] = adminEntry
-        ? adminEntry.role
-        : isSeededAdmin
-          ? (fb.email === 'adhikarygamingyt@gmail.com' ? 'owner' : 'admin')
-          : 'user';
+      const resolved = resolveOrCreateOAuthUser(db, {
+        provider: fb.provider,
+        providerUid: fb.uid,
+        email: fb.email,
+        emailVerified: fb.emailVerified,
+        fullName: fb.name,
+        avatarUrl: fb.picture,
+        isPrivateRelay: fb.isPrivateRelay,
+      });
 
-      let profile = db.profiles.find((p) => p.email.toLowerCase() === fb.email);
-      if (!profile) {
-        profile = {
-          id: fb.uid,
-          email: fb.email,
-          full_name: fb.name,
-          avatar_url: fb.picture,
-          role: determinedRole,
-          status: 'active',
-          created_at: now,
-          last_login_at: now,
-          password_hash: null,
-        };
-        db.profiles.push(profile);
-      } else {
-        if (fb.name && !profile.full_name) profile.full_name = fb.name;
-        if (fb.picture) profile.avatar_url = fb.picture;
-        if (determinedRole === 'owner' || determinedRole === 'admin') {
-          profile.role = determinedRole;
-        }
-        profile.last_login_at = now;
-      }
-
-      if (profile.status !== 'active') {
-        res.status(403).json({ error: 'This account is currently inactive.' });
+      if (!resolved.ok) {
+        res.status(resolved.status).json({ error: resolved.error });
         return;
-      }
-
-      if (
-        (profile.role === 'owner' || profile.role === 'admin') &&
-        !db.admins.some((a) => a.profile_id === profile!.id)
-      ) {
-        db.admins.push({
-          id: crypto.randomUUID(),
-          profile_id: profile.id,
-          role: profile.role,
-          created_by: null,
-          created_at: now,
-        });
       }
 
       saveDb(db);
-      const token = signToken({ sub: profile.id, email: fb.email, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 });
-      setSessionCookie(res, token);
+      const profile = resolved.profile;
+      const token = signToken({
+        sub: profile.id,
+        email: profile.email,
+        kind: 'user',
+        authMethod: fb.provider,
+      });
+      setSessionCookie(res, req, token);
       res.json({
         session: {
           access_token: token,
@@ -647,43 +915,313 @@ export async function createServer() {
           email: profile.email,
           user_metadata: { full_name: profile.full_name, avatar_url: profile.avatar_url },
         },
-        profile: sanitizeProfile(profile),
+        profile: sanitizeProfile(profile, false),
       });
     } catch (err) {
-      res.status(401).json({ error: err instanceof Error ? err.message : 'Firebase login failed.' });
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Social sign-in failed.' });
     }
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
-    res.clearCookie('bkm_session', { path: '/' });
+  // Direct Server-Side Facebook OAuth 2.0 (when FACEBOOK_APP_ID & FACEBOOK_APP_SECRET are set)
+  app.get('/api/auth/oauth/facebook/url', (req, res) => {
+    const clientId = process.env['FACEBOOK_APP_ID']?.trim();
+    if (!clientId) {
+      res.status(501).json({ error: 'Facebook direct OAuth is not configured on the server.' });
+      return;
+    }
+    const { state, nonce } = createOAuthState('facebook');
+    const cookieOpts = getSessionCookieOptions(req);
+    res.cookie(OAUTH_STATE_COOKIE_NAME, nonce, {
+      ...cookieOpts,
+      path: '/auth/callback/facebook',
+      maxAge: 10 * 60 * 1000,
+    });
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: getOAuthRedirectUri('facebook'),
+      state,
+      scope: 'email,public_profile',
+      response_type: 'code',
+    });
+    res.json({ url: `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth?${params.toString()}` });
+  });
+
+  app.get(['/auth/callback/facebook', '/auth/callback/facebook/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = parseCookies(req)[OAUTH_STATE_COOKIE_NAME];
+    res.clearCookie(OAUTH_STATE_COOKIE_NAME, { ...getSessionCookieOptions(req), path: '/auth/callback/facebook' });
+
+    if (error || !code || !consumeOAuthState('facebook', state, stateNonce)) {
+      res.status(400).type('html').send(
+        renderOAuthCallbackHtml({
+          success: false,
+          provider: 'facebook',
+          errorMessage: error || 'Invalid or expired Facebook login state.',
+        })
+      );
+      return;
+    }
+
+    try {
+      const clientId = process.env['FACEBOOK_APP_ID']?.trim() || '';
+      const clientSecret = process.env['FACEBOOK_APP_SECRET']?.trim() || '';
+      const tokenUrl = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/oauth/access_token`);
+      tokenUrl.searchParams.set('client_id', clientId);
+      tokenUrl.searchParams.set('client_secret', clientSecret);
+      tokenUrl.searchParams.set('redirect_uri', getOAuthRedirectUri('facebook'));
+      tokenUrl.searchParams.set('code', code);
+
+      const tokenResp = await fetch(tokenUrl.toString());
+      const tokenJson = (await tokenResp.json().catch(() => ({}))) as { access_token?: string; error?: { message?: string } };
+      if (!tokenResp.ok || !tokenJson.access_token) {
+        throw new Error(tokenJson.error?.message || 'Facebook token exchange failed.');
+      }
+
+      const meUrl = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/me`);
+      meUrl.searchParams.set('fields', 'id,name,email,picture.type(large)');
+      meUrl.searchParams.set('access_token', tokenJson.access_token);
+      const meResp = await fetch(meUrl.toString());
+      const me = (await meResp.json().catch(() => ({}))) as {
+        id?: string;
+        name?: string;
+        email?: string;
+        picture?: { data?: { url?: string } };
+      };
+      if (!meResp.ok || !me.id || !me.email) {
+        throw new Error('Could not retrieve verified Facebook email address.');
+      }
+
+      const db = loadDb();
+      const resolved = resolveOrCreateOAuthUser(db, {
+        provider: 'facebook',
+        providerUid: me.id,
+        email: me.email,
+        emailVerified: true,
+        fullName: me.name || null,
+        avatarUrl: me.picture?.data?.url || null,
+      });
+      if (!resolved.ok) throw new Error(resolved.error);
+      saveDb(db);
+
+      const token = signToken({
+        sub: resolved.profile.id,
+        email: resolved.profile.email,
+        kind: 'user',
+        authMethod: 'facebook',
+      });
+      setSessionCookie(res, req, token);
+      res.type('html').send(renderOAuthCallbackHtml({ success: true, provider: 'facebook' }));
+    } catch (err) {
+      res.status(500).type('html').send(
+        renderOAuthCallbackHtml({
+          success: false,
+          provider: 'facebook',
+          errorMessage: err instanceof Error ? err.message : 'Facebook login failed.',
+        })
+      );
+    }
+  });
+
+  // Direct Server-Side Sign in with Apple (when APPLE_CLIENT_ID / TEAM_ID / KEY_ID / PRIVATE_KEY are set)
+  app.get('/api/auth/oauth/apple/url', (req, res) => {
+    const clientId = process.env['APPLE_CLIENT_ID']?.trim();
+    if (!clientId || !buildAppleClientSecretJwt()) {
+      res.status(501).json({ error: 'Apple direct OAuth is not configured on the server.' });
+      return;
+    }
+    const { state, nonce } = createOAuthState('apple');
+    res.cookie(OAUTH_STATE_COOKIE_NAME, nonce, {
+      ...getSessionCookieOptions(req),
+      path: '/auth/callback/apple',
+      maxAge: 10 * 60 * 1000,
+    });
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: getOAuthRedirectUri('apple'),
+      response_type: 'code',
+      response_mode: 'form_post',
+      scope: 'name email',
+      state,
+    });
+    res.json({ url: `https://appleid.apple.com/auth/authorize?${params.toString()}` });
+  });
+
+  app.all(['/auth/callback/apple', '/auth/callback/apple/'], async (req, res) => {
+    const error = String(req.body?.error || req.query['error'] || '').trim() || undefined;
+    const code = String(req.body?.code || req.query['code'] || '').trim() || undefined;
+    const state = String(req.body?.state || req.query['state'] || '').trim() || undefined;
+    const rawUser = typeof req.body?.user === 'string' ? req.body.user : undefined;
+    const stateNonce = parseCookies(req)[OAUTH_STATE_COOKIE_NAME];
+    res.clearCookie(OAUTH_STATE_COOKIE_NAME, { ...getSessionCookieOptions(req), path: '/auth/callback/apple' });
+
+    if (error || !code || !consumeOAuthState('apple', state, stateNonce)) {
+      res.status(400).type('html').send(
+        renderOAuthCallbackHtml({
+          success: false,
+          provider: 'apple',
+          errorMessage: error || 'Invalid or expired Apple sign-in state.',
+        })
+      );
+      return;
+    }
+
+    try {
+      const clientId = process.env['APPLE_CLIENT_ID']?.trim() || '';
+      const clientSecret = buildAppleClientSecretJwt();
+      if (!clientId || !clientSecret) throw new Error('Apple Sign-In credentials missing on server.');
+
+      const tokenResp = await fetch('https://appleid.apple.com/auth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          grant_type: 'authorization_code',
+          redirect_uri: getOAuthRedirectUri('apple'),
+        }),
+      });
+      const tokenJson = (await tokenResp.json().catch(() => ({}))) as { id_token?: string; error?: string };
+      if (!tokenResp.ok || !tokenJson.id_token) {
+        throw new Error(tokenJson.error || 'Apple token exchange failed.');
+      }
+
+      const [headerB64, payloadB64, sigB64] = tokenJson.id_token.split('.');
+      if (!headerB64 || !payloadB64 || !sigB64) throw new Error('Malformed Apple identity token.');
+      const appleHeader = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as { kid?: string; alg?: string };
+      const applePayload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+        iss?: string;
+        aud?: string;
+        sub?: string;
+        exp?: number;
+        email?: string;
+        email_verified?: boolean | string;
+        is_private_email?: boolean | string;
+      };
+
+      const jwksResp = await fetch('https://appleid.apple.com/auth/keys');
+      const jwks = (await jwksResp.json()) as { keys?: Array<Record<string, unknown> & { kid?: string }> };
+      const jwk = jwks.keys?.find((k) => k.kid === appleHeader.kid);
+      if (!jwk) throw new Error('Could not find matching Apple public key.');
+
+      const pubKey = crypto.createPublicKey({ key: jwk as crypto.JsonWebKey, format: 'jwk' });
+      const verifier = crypto.createVerify('RSA-SHA256');
+      verifier.update(`${headerB64}.${payloadB64}`);
+      const sigOk = verifier.verify(pubKey, Buffer.from(sigB64, 'base64url'));
+      if (!sigOk) throw new Error('Apple identity token signature verification failed.');
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (
+        applePayload.iss !== 'https://appleid.apple.com' ||
+        applePayload.aud !== clientId ||
+        !applePayload.sub ||
+        !applePayload.exp ||
+        applePayload.exp <= nowSec
+      ) {
+        throw new Error('Apple token claims mismatch or expired.');
+      }
+
+      let fullName: string | null = null;
+      if (rawUser) {
+        try {
+          const parsedUser = JSON.parse(rawUser) as { name?: { firstName?: string; lastName?: string } };
+          const combined = [parsedUser.name?.firstName, parsedUser.name?.lastName].filter(Boolean).join(' ').trim();
+          if (combined) fullName = combined;
+        } catch {
+          // ignore optional first-login name parse failure
+        }
+      }
+
+      const appleEmail = normalizeEmail(applePayload.email || '');
+      const emailVerified =
+        applePayload.email_verified === true || applePayload.email_verified === 'true';
+      const isPrivateRelay =
+        applePayload.is_private_email === true ||
+        applePayload.is_private_email === 'true' ||
+        isApplePrivateRelayEmail(appleEmail);
+
+      const db = loadDb();
+      const resolved = resolveOrCreateOAuthUser(db, {
+        provider: 'apple',
+        providerUid: applePayload.sub,
+        email: appleEmail,
+        emailVerified,
+        fullName,
+        avatarUrl: null,
+        isPrivateRelay,
+      });
+      if (!resolved.ok) throw new Error(resolved.error);
+      saveDb(db);
+
+      const token = signToken({
+        sub: resolved.profile.id,
+        email: resolved.profile.email,
+        kind: 'user',
+        authMethod: 'apple',
+      });
+      setSessionCookie(res, req, token);
+      res.type('html').send(renderOAuthCallbackHtml({ success: true, provider: 'apple' }));
+    } catch (err) {
+      res.status(500).type('html').send(
+        renderOAuthCallbackHtml({
+          success: false,
+          provider: 'apple',
+          errorMessage: err instanceof Error ? err.message : 'Apple Sign-In failed.',
+        })
+      );
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    res.clearCookie('bkm_session', getSessionCookieOptions(req));
     res.json({ success: true });
   });
 
   app.post('/api/auth/update-user', (req, res) => {
+    const db = loadDb();
     const auth = getAuthUser(req);
     if (!auth) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
-    const password = String(req.body?.password || '');
-    if (password.length < 6) {
-      res.status(400).json({ error: 'Password must be at least 6 characters.' });
-      return;
-    }
-    const db = loadDb();
     const p = db.profiles.find((x) => x.id === auth.profile.id);
     if (!p) {
       res.status(404).json({ error: 'Profile not found' });
       return;
     }
+    const currentPassword = String(req.body?.currentPassword || '');
+    const password = String(req.body?.password || '');
+    if (p.password_hash && !verifyPassword(currentPassword, p.password_hash)) {
+      res.status(400).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    if (auth.tokenKind === 'admin') {
+      const pwCheck = validateStrongAdminPassword(password);
+      if (!pwCheck.ok) {
+        res.status(400).json({ error: pwCheck.error });
+        return;
+      }
+    } else if (password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
     p.password_hash = hashPassword(password);
+    if (auth.tokenKind === 'admin') {
+      logAdminActivity(db, auth.email, 'Updated administrator password');
+    }
     saveDb(db);
     res.json({ user: { id: p.id, email: p.email } });
   });
 
   app.post('/api/auth/reset-password', (_req, res) => {
     res.status(400).json({
-      error: 'Email password-reset links require external SMTP/Supabase Auth configuration. An Owner can update accounts in the Admin Panel.',
+      error: 'Regular accounts use Google, Facebook, or Apple Sign-In. Administrators should use /api/auth/admin/forgot-password.',
     });
   });
 
@@ -695,14 +1233,14 @@ export async function createServer() {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
-    const check = isAuthorizedAdmin(db, auth.profile);
+    const check = isAuthorizedAdmin(db, auth.profile, auth.tokenKind);
     const action = String(req.body?.action || '');
 
     if (action === 'whoami') {
       if (!check.authorized) {
         res.status(403).json({
           authorized: false,
-          error: 'Access Denied. Your Google account is not authorized to access the Admin Panel. Please contact the website Owner.',
+          error: 'Invalid credentials or insufficient permissions.',
         });
         return;
       }
@@ -722,15 +1260,32 @@ export async function createServer() {
       return;
     }
 
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    if (!email || !email.includes('@')) {
-      res.status(400).json({ error: 'Enter a valid Gmail / email address.' });
+    const email = normalizeEmail(req.body?.email);
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Enter a valid administrator email address.' });
       return;
     }
 
     if (action === 'add') {
       const role = req.body?.role === 'owner' ? 'owner' : 'admin';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const existingProfile = db.profiles.find(
+        (x) => x.email.toLowerCase() === email && x.account_type !== 'user'
+      );
+      if (!existingProfile?.password_hash && !password) {
+        res.status(400).json({ error: 'Set an initial password (minimum 8 characters) for the new admin account.' });
+        return;
+      }
+      if (password) {
+        const pwCheck = validateStrongAdminPassword(password);
+        if (!pwCheck.ok) {
+          res.status(400).json({ error: pwCheck.error });
+          return;
+        }
+      }
+
       const existing = db.admin_accounts.find((a) => a.email.toLowerCase() === email);
+      const now = new Date().toISOString();
       if (existing) {
         existing.role = role;
       } else {
@@ -738,12 +1293,73 @@ export async function createServer() {
           email,
           role,
           created_by: auth.profile.id,
-          created_at: new Date().toISOString(),
+          created_at: now,
         });
       }
-      const p = db.profiles.find((x) => x.email.toLowerCase() === email);
-      if (p) p.role = role;
+
+      if (existingProfile) {
+        existingProfile.role = role;
+        existingProfile.account_type = 'admin';
+        if (password) existingProfile.password_hash = hashPassword(password);
+      } else {
+        const id = `adm_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+        const p: DbProfile = {
+          id,
+          email,
+          full_name: null,
+          avatar_url: null,
+          role,
+          account_type: 'admin',
+          status: 'active',
+          created_at: now,
+          last_login_at: null,
+          password_hash: hashPassword(password),
+        };
+        db.profiles.push(p);
+        db.admins.push({ id: crypto.randomUUID(), profile_id: id, role, created_by: auth.profile.id, created_at: now });
+      }
       logAdminActivity(db, auth.email, 'Authorized admin account', `${email} (${role})`);
+      saveDb(db);
+      res.json({ success: true });
+      return;
+    }
+
+    if (action === 'set_password') {
+      const password = String(req.body?.password || '');
+      const pwCheck = validateStrongAdminPassword(password);
+      if (!pwCheck.ok) {
+        res.status(400).json({ error: pwCheck.error });
+        return;
+      }
+      const entry = findAuthorizedAdminEntry(db, email);
+      if (!entry) {
+        res.status(404).json({ error: 'Authorized admin account not found.' });
+        return;
+      }
+      const now = new Date().toISOString();
+      let p = db.profiles.find((x) => x.email.toLowerCase() === email && x.account_type !== 'user');
+      if (!p) {
+        const id = `adm_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+        p = {
+          id,
+          email,
+          full_name: null,
+          avatar_url: null,
+          role: entry.role,
+          account_type: 'admin',
+          status: 'active',
+          created_at: now,
+          last_login_at: null,
+          password_hash: hashPassword(password),
+        };
+        db.profiles.push(p);
+        db.admins.push({ id: crypto.randomUUID(), profile_id: id, role: entry.role, created_by: auth.profile.id, created_at: now });
+      } else {
+        p.account_type = 'admin';
+        p.role = entry.role;
+        p.password_hash = hashPassword(password);
+      }
+      logAdminActivity(db, auth.email, 'Updated admin login password', email);
       saveDb(db);
       res.json({ success: true });
       return;
@@ -764,7 +1380,7 @@ export async function createServer() {
         }
       }
       current.role = role;
-      const p = db.profiles.find((x) => x.email.toLowerCase() === email);
+      const p = db.profiles.find((x) => x.email.toLowerCase() === email && x.account_type !== 'user');
       if (p) p.role = role;
       logAdminActivity(db, auth.email, 'Changed admin role', `${email} → ${role}`);
       saveDb(db);
@@ -790,8 +1406,12 @@ export async function createServer() {
         }
       }
       db.admin_accounts.splice(idx, 1);
-      const p = db.profiles.find((x) => x.email.toLowerCase() === email);
-      if (p) p.role = 'user';
+      const p = db.profiles.find((x) => x.email.toLowerCase() === email && x.account_type !== 'user');
+      if (p) {
+        p.role = 'user';
+        p.account_type = 'user';
+      }
+      db.admins = db.admins.filter((a) => a.profile_id !== p?.id);
       logAdminActivity(db, auth.email, 'Removed admin account', email);
       saveDb(db);
       res.json({ success: true });
@@ -808,35 +1428,37 @@ export async function createServer() {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
-    const check = isAuthorizedAdmin(db, auth.profile);
+    const check = isAuthorizedAdmin(db, auth.profile, auth.tokenKind);
     if (!check.authorized) {
       res.status(403).json({ error: 'Only administrators can create new admin accounts.' });
       return;
     }
-    const email = String(req.body?.email || '').trim().toLowerCase();
+    const email = normalizeEmail(req.body?.email);
     const password = String(req.body?.password || '');
-    const fullName = req.body?.fullName ? String(req.body.fullName).trim() : null;
+    const fullName = req.body?.fullName ? String(req.body.fullName).trim().slice(0, 120) : null;
     const role: 'admin' | 'owner' = req.body?.role === 'owner' && check.role === 'owner' ? 'owner' : 'admin';
-    if (!email || !password) {
-      res.status(400).json({ error: 'Email and password are required.' });
+    if (!isValidEmail(email) || !password) {
+      res.status(400).json({ error: 'Valid email and password are required.' });
       return;
     }
-    if (password.length < 6) {
-      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    const pwCheck = validateStrongAdminPassword(password);
+    if (!pwCheck.ok) {
+      res.status(400).json({ error: pwCheck.error });
       return;
     }
-    if (db.profiles.some((p) => p.email.toLowerCase() === email)) {
-      res.status(409).json({ error: 'An account with this email already exists.' });
+    if (db.profiles.some((p) => p.email.toLowerCase() === email && p.account_type !== 'user')) {
+      res.status(409).json({ error: 'An admin account with this email already exists.' });
       return;
     }
     const now = new Date().toISOString();
-    const id = crypto.randomUUID();
+    const id = `adm_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
     const profile: DbProfile = {
       id,
       email,
       full_name: fullName,
       avatar_url: null,
       role,
+      account_type: 'admin',
       status: 'active',
       created_at: now,
       last_login_at: null,
@@ -863,7 +1485,7 @@ export async function createServer() {
           res.status(401).json({ error: 'Unauthorized' });
           return;
         }
-        const check = isAuthorizedAdmin(db, auth.profile);
+        const check = isAuthorizedAdmin(db, auth.profile, auth.tokenKind);
         if (!check.authorized) {
           res.status(403).json({ error: 'Only administrators can change chatbot settings.' });
           return;
@@ -1144,7 +1766,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    const check = isAuthorizedAdmin(db, auth.profile);
+    const check = isAuthorizedAdmin(db, auth.profile, auth.tokenKind);
     if (!check.authorized) {
       res.status(403).json({ error: 'Only administrators can control website background music.' });
       return;
@@ -1213,7 +1835,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Only administrators can upload BGM files.' });
       return;
     }
@@ -1281,7 +1903,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Only administrators can replace BGM tracks.' });
       return;
     }
@@ -1354,7 +1976,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Only administrators can delete BGM tracks.' });
       return;
     }
@@ -1462,7 +2084,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1505,7 +2127,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1573,7 +2195,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1604,7 +2226,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1769,7 +2391,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1789,7 +2411,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1858,7 +2480,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1924,7 +2546,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1956,7 +2578,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1976,7 +2598,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -1999,7 +2621,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -2022,7 +2644,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -2042,7 +2664,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -2059,7 +2681,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -2081,7 +2703,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -2123,7 +2745,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -2148,7 +2770,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (!isAuthorizedAdmin(db, auth.profile).authorized) {
+    if (!isAuthorizedAdmin(db, auth.profile, auth.tokenKind).authorized) {
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
@@ -2182,7 +2804,7 @@ export async function createServer() {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
-    const check = isAuthorizedAdmin(db, auth.profile);
+    const check = isAuthorizedAdmin(db, auth.profile, auth.tokenKind);
     if (!check.authorized) {
       res.status(403).json({ error: 'Only administrators can manage social media synchronization.' });
       return;
@@ -2320,6 +2942,7 @@ export async function createServer() {
     }
     if (
       table === 'admin_accounts' ||
+      table === 'password_reset_tokens' ||
       table === 'social_api_settings' ||
       table === 'custom_bgm' ||
       table === 'donations' ||
@@ -2331,8 +2954,12 @@ export async function createServer() {
     }
 
     const auth = getAuthUser(req);
-    const adminCheck = isAuthorizedAdmin(db, auth?.profile ?? null);
-    const staffOrAdmin = isStaffOrAdmin(db, auth?.profile ?? null);
+    const adminCheck = isAuthorizedAdmin(db, auth?.profile ?? null, auth?.tokenKind);
+    const staffOrAdmin = isStaffOrAdmin(db, auth?.profile ?? null, auth?.tokenKind);
+    if (table === 'admins' && !adminCheck.authorized) {
+      res.status(403).json({ error: 'Admin access required' });
+      return;
+    }
 
     const op = String(req.body?.op || 'select') as 'select' | 'insert' | 'upsert' | 'update' | 'delete';
     const filters = Array.isArray(req.body?.filters) ? (req.body.filters as { type: string; col: string; val: unknown }[]) : [];
@@ -2396,8 +3023,11 @@ export async function createServer() {
       rows = rows.map(({ ai_credential: _secret, ...rest }) => rest);
     }
     if (table === 'profiles') {
-      rows = rows.map((r) => sanitizeProfile(r as unknown as DbProfile) as unknown as Record<string, unknown>);
-      if (!staffOrAdmin && auth) {
+      rows = rows.map(
+        (r) =>
+          sanitizeProfile(r as unknown as DbProfile, adminCheck.authorized) as unknown as Record<string, unknown>
+      );
+      if (!adminCheck.authorized && auth) {
         rows = rows.filter((r) => r.id === auth.profile.id);
       }
     }
@@ -2510,9 +3140,12 @@ export async function createServer() {
     if (op === 'update') {
       const patch = { ...(payload as Record<string, unknown>) };
       if (table === 'profiles' && !adminCheck.authorized && auth) {
-        // Non-admin can only update their own name/avatar, never role/status
+        // Non-admin can only update their own name/avatar, never role/status/credentials/links
         delete patch.role;
         delete patch.status;
+        delete patch.account_type;
+        delete patch.password_hash;
+        delete patch.oauth_identities;
         if (!filters.some((f) => f.col === 'id' && f.val === auth.profile.id)) {
           res.status(403).json({ error: 'Cannot edit other users.' });
           return;

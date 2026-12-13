@@ -23,16 +23,35 @@ import {
   type DonationSettings,
 } from './donations';
 
+export interface OAuthIdentity {
+  provider: 'google' | 'facebook' | 'apple';
+  providerUid: string;
+  email: string;
+  isPrivateRelay?: boolean;
+  linkedAt: string;
+}
+
+export interface PasswordResetTokenRecord {
+  id: string;
+  email: string;
+  tokenHash: string;
+  expiresAt: number;
+  usedAt: string | null;
+  createdAt: string;
+}
+
 export interface DbProfile {
   id: string;
   email: string;
   full_name: string | null;
   avatar_url: string | null;
   role: 'user' | 'admin' | 'owner' | 'temple_staff';
+  account_type?: 'user' | 'admin';
   status: 'active' | 'inactive';
   created_at: string;
   last_login_at: string | null;
   password_hash?: string | null;
+  oauth_identities?: OAuthIdentity[];
 }
 
 export interface CustomBgmRecord {
@@ -99,6 +118,7 @@ export interface DbState {
   festival_snapshot: FestivalCalendarSnapshot | null;
   donation_settings: DonationSettings;
   donations: DonationRecord[];
+  password_reset_tokens: PasswordResetTokenRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -272,6 +292,7 @@ function createInitialDb(): DbState {
     festival_snapshot: null,
     donation_settings: { ...DEFAULT_DONATION_SETTINGS, updatedAt: now },
     donations: [],
+    password_reset_tokens: [],
   };
 }
 
@@ -299,6 +320,7 @@ export function loadDb(): DbState {
         cachedDb.donation_settings = { ...DEFAULT_DONATION_SETTINGS, updatedAt: new Date().toISOString() };
       }
       if (!Array.isArray(cachedDb.donations)) cachedDb.donations = [];
+      if (!Array.isArray(cachedDb.password_reset_tokens)) cachedDb.password_reset_tokens = [];
       return cachedDb;
     } catch {
       // Fall back to fresh DB if file was corrupted

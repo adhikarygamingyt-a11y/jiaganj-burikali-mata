@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import App from '@/App';
 import LoginPage from '@/pages/LoginPage';
+import UserLoginPage from '@/pages/UserLoginPage';
 import HoursPage from '@/pages/HoursPage';
 import DashboardPage from '@/pages/DashboardPage';
 import AdminPage from '@/pages/AdminPage';
@@ -10,7 +11,6 @@ import { HelperWidget } from '@/components/HelperWidget';
 import { TempleBgmPlayer } from '@/components/TempleBgmPlayer';
 import { OfflineIndicator } from '@/components/OfflineIndicator';
 import { useAuth } from '@/context/AuthContext';
-import { ADMIN_EMAILS } from '@/lib/constants';
 import { invokeEdgeFunction, supabase } from '@/lib/supabase';
 import { useVisitTracking } from '@/hooks/useVisitTracking';
 import { initAndroidBridge } from '@/lib/androidBridge';
@@ -18,13 +18,13 @@ import { Toast, useToast } from '@/hooks/useToast';
 
 export default function Router() {
   const path = window.location.pathname;
-  const { user, profile, loading } = useAuth();
+  const { user, authKind, loading } = useAuth();
   const { msg, show, toast } = useToast();
-  const isPublicPage = !['/login', '/admin', '/account', '/dashboard'].some((p) => path.startsWith(p));
+  const isPublicPage = !['/login', '/user-login', '/admin', '/account', '/dashboard'].some((p) =>
+    path.startsWith(p)
+  );
   useVisitTracking(isPublicPage ? path : '');
-  const protectedAdmin = path.startsWith('/admin');
-  const isAdminEmail = (email?: string) => !!email && ADMIN_EMAILS.includes(email.toLowerCase());
-  const isAdminRole = !!profile && ['admin', 'owner'].includes(profile.role) && profile.status === 'active';
+  const protectedAdmin = path.startsWith('/admin') || path.startsWith('/dashboard');
   const [backendAuthorized, setBackendAuthorized] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -33,19 +33,21 @@ export default function Router() {
 
   useEffect(() => {
     if (loading) return;
-    if (!protectedAdmin) return;
-    if (!user) {
-      window.location.replace('/login');
-      return;
-    }
-    if (isAdminRole || isAdminEmail(user.email)) {
-      setBackendAuthorized(true);
+    if (!protectedAdmin && path !== '/login') return;
+    if (!user || authKind !== 'admin') {
+      setBackendAuthorized(false);
+      if (protectedAdmin) {
+        window.location.replace('/login');
+      }
       return;
     }
     void (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
       if (!session) {
-        window.location.replace('/login');
+        setBackendAuthorized(false);
+        if (protectedAdmin) window.location.replace('/login');
         return;
       }
       try {
@@ -57,31 +59,31 @@ export default function Router() {
         if (resp.ok && resp.data?.authorized) {
           setBackendAuthorized(true);
         } else {
-          window.location.replace('/login');
+          setBackendAuthorized(false);
+          if (protectedAdmin) window.location.replace('/login');
         }
       } catch {
-        window.location.replace('/login');
+        setBackendAuthorized(false);
+        if (protectedAdmin) window.location.replace('/login');
       }
     })();
-  }, [loading, user, profile, protectedAdmin, isAdminRole]);
+  }, [loading, user, authKind, protectedAdmin, path]);
 
   let page: React.ReactElement | null = <App />;
   if (path === '/login') {
-    if (!loading && user && (isAdminRole || isAdminEmail(user.email) || backendAuthorized)) {
-      page = <AdminPage />;
-    } else {
-      page = <LoginPage />;
-    }
+    page = !loading && user && authKind === 'admin' && backendAuthorized ? <AdminPage /> : <LoginPage />;
+  } else if (path === '/user-login') {
+    page = <UserLoginPage />;
   } else if (path === '/hours') {
     page = <HoursPage />;
   } else if (path === '/panjika') {
     page = <PanjikaPage />;
   } else if (path === '/account') {
-    page = user ? <AccountPage /> : <LoginPage />;
-  } else if (protectedAdmin) {
-    page = backendAuthorized || isAdminRole || isAdminEmail(user?.email) ? <AdminPage /> : null;
+    page = !loading && user ? <AccountPage /> : <UserLoginPage />;
+  } else if (path.startsWith('/admin')) {
+    page = backendAuthorized ? <AdminPage /> : null;
   } else if (path.startsWith('/dashboard')) {
-    page = <DashboardPage />;
+    page = backendAuthorized ? <DashboardPage /> : null;
   }
 
   return (

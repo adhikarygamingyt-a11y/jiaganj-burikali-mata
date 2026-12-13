@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BarChart3, Bot, Brain, CalendarDays, Camera, Check, Edit3, FileText, HeartHandshake, Image as ImageIcon, Inbox, Instagram, KeyRound, LayoutDashboard, LogOut, Mail, MapPin, Menu, Music, Plus, Save, Search, Shield, Smartphone, Sparkles, Trash2, User, UserCog, Users, Video, X, LoaderCircle, Eye, EyeOff } from 'lucide-react';
-import { invokeEdgeFunction, supabase } from '@/lib/supabase';
+import { adminChangePassword, invokeEdgeFunction, supabase } from '@/lib/supabase';
 import { useAuth, type Profile, type UserRole } from '@/context/AuthContext';
-import { ADMIN_EMAILS, shrinkImage } from '@/lib/constants';
+import { shrinkImage } from '@/lib/constants';
 import { maskEmail, relativeTime } from '@/lib/userUtils';
 import { SocialStatsPanel } from '@/components/SocialStatsPanel';
 import { ChatbotPanel } from '@/components/ChatbotPanel';
@@ -23,7 +23,7 @@ type Faq = { id?: string; question: string; answer: string; active: boolean };
 type Tab = 'overview' | 'site' | 'contact' | 'photos' | 'videos' | 'near' | 'about' | 'inbox' | 'donations' | 'users' | 'admins' | 'accounts' | 'content' | 'faq' | 'social' | 'chatbot' | 'bgm' | 'festivals' | 'ai-brain' | 'android' | 'settings';
 
 export default function AdminPage() {
-  const { user, profile, signOut, refreshProfile } = useAuth();
+  const { user, profile, authKind, signOut, refreshProfile } = useAuth();
   const { config, logo, gallery, setConfig, saveConfig, saveLogo, deleteLogo } = useSitePanels();
   const [tab, setTab] = useState<Tab>('overview');
   const [openMenu, setOpenMenu] = useState(false);
@@ -37,8 +37,7 @@ export default function AdminPage() {
   const [query, setQuery] = useState('');
   const notify = (text: string) => { setToast(text); window.setTimeout(() => setToast(''), 3200); };
 
-  const isAdminEmail = !!user?.email && ADMIN_EMAILS.includes(user.email.toLowerCase());
-  const canManageAdmins = isAdminEmail || profile?.role === 'owner' || profile?.role === 'admin';
+  const canManageAdmins = authKind === 'admin' && (profile?.role === 'owner' || profile?.role === 'admin');
 
   const load = async () => {
     setLoading(true);
@@ -54,18 +53,20 @@ export default function AdminPage() {
     if (f.data) setFaqs(f.data as Faq[]);
 
     // Load admins with profile join
-    const { data: adminRows } = await supabase.from('admins').select('*').order('created_at');
-    if (adminRows) {
-      const enriched = await Promise.all((adminRows as AdminRecord[]).map(async (a) => {
-        const { data: p } = await supabase.from('profiles').select('*').eq('id', a.profile_id).maybeSingle();
-        return { ...a, profile: p as Profile | undefined };
-      }));
-      setAdmins(enriched);
+    if (canManageAdmins) {
+      const { data: adminRows } = await supabase.from('admins').select('*').order('created_at');
+      if (adminRows) {
+        const enriched = await Promise.all((adminRows as AdminRecord[]).map(async (a) => {
+          const { data: p } = await supabase.from('profiles').select('*').eq('id', a.profile_id).maybeSingle();
+          return { ...a, profile: p as Profile | undefined };
+        }));
+        setAdmins(enriched);
+      }
     }
     setLoading(false);
   };
 
-  useEffect(() => { if (profile || isAdminEmail) void load(); }, [profile, isAdminEmail]);
+  useEffect(() => { if (profile && authKind === 'admin') void load(); }, [profile, authKind, canManageAdmins]);
 
   const filteredUsers = useMemo(() => users.filter((item) => `${item.email} ${item.full_name ?? ''} ${item.role} ${item.status} ${history.find((h) => h.user_id === item.id)?.device_type ?? ''}`.toLowerCase().includes(query.toLowerCase())), [users, history, query]);
 
@@ -93,7 +94,7 @@ export default function AdminPage() {
     ['settings', 'Settings', User],
   ] as const;
 
-  if (!profile && !isAdminEmail) return null;
+  if (!profile || authKind !== 'admin') return null;
 
   return (
     <div className="min-h-screen bg-[#f7f7f4] text-stone-900">
@@ -101,7 +102,7 @@ export default function AdminPage() {
         <div className="flex items-center gap-3">
           <button className="md:hidden" onClick={() => setOpenMenu(!openMenu)}><Menu /></button>
           <a href="/" className="text-xl font-black text-orange-700">Community Admin</a>
-          <span className="hidden rounded-full bg-orange-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-orange-700 sm:inline">{isAdminEmail ? 'ADMIN' : profile?.role?.toUpperCase()}</span>
+          <span className="hidden rounded-full bg-orange-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-orange-700 sm:inline">{profile.role?.toUpperCase() || 'ADMIN'}</span>
         </div>
         <div className="flex items-center gap-3">
           <LiveClockBanner variant="compact" />
@@ -476,8 +477,10 @@ function SettingsPanel({ profile, user, notify, onProfileUpdated }: { profile: P
   const [avatarUrl, setAvatarUrl] = useState(profile?.avatar_url ?? '');
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [nameBusy, setNameBusy] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrent, setShowCurrent] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [pwBusy, setPwBusy] = useState(false);
@@ -515,12 +518,18 @@ function SettingsPanel({ profile, user, notify, onProfileUpdated }: { profile: P
   };
 
   const changePassword = async () => {
-    if (newPassword.length < 6) { notify('Password must be at least 6 characters'); return; }
+    if (!currentPassword) { notify('Enter your current password'); return; }
+    if (newPassword.length < 8) { notify('New password must be at least 8 characters'); return; }
     if (newPassword !== confirmPassword) { notify('Passwords do not match'); return; }
     setPwBusy(true);
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    if (error) notify(error.message || 'Could not change password');
-    else { notify('Password changed successfully'); setNewPassword(''); setConfirmPassword(''); }
+    const res = await adminChangePassword({ currentPassword, newPassword });
+    if (!res.ok) notify(res.error || 'Could not change password');
+    else {
+      notify('Password changed successfully');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    }
     setPwBusy(false);
   };
 
@@ -565,17 +574,23 @@ function SettingsPanel({ profile, user, notify, onProfileUpdated }: { profile: P
       {/* Change password */}
       <section className="mt-6 rounded-3xl border border-stone-200 bg-white p-6">
         <h2 className="flex items-center gap-2 text-lg font-bold"><KeyRound size={18} className="text-orange-600" /> Change password</h2>
-        <p className="mt-1 text-sm text-stone-500">Choose a new password (minimum 6 characters). You'll stay signed in after changing it.</p>
+        <p className="mt-1 text-sm text-stone-500">Enter your current password and choose a new password (minimum 8 characters). You&apos;ll stay signed in after updating it.</p>
         <div className="mt-5 grid max-w-md gap-3">
+          <label className="text-sm font-semibold">Current password
+            <div className="relative">
+              <input value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} type={showCurrent ? 'text' : 'password'} placeholder="Enter current password" className="mt-1 w-full rounded-xl border border-stone-200 px-4 py-3 pr-12 outline-none focus:border-orange-500" />
+              <button type="button" onClick={() => setShowCurrent(!showCurrent)} className="absolute right-3 top-3.5 text-stone-400">{showCurrent ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+            </div>
+          </label>
           <label className="text-sm font-semibold">New password
             <div className="relative">
-              <input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} type={showNew ? 'text' : 'password'} minLength={6} placeholder="At least 6 characters" className="mt-1 w-full rounded-xl border border-stone-200 px-4 py-3 pr-12 outline-none focus:border-orange-500" />
+              <input value={newPassword} onChange={(e) => setNewPassword(e.target.value)} type={showNew ? 'text' : 'password'} minLength={8} placeholder="At least 8 characters" className="mt-1 w-full rounded-xl border border-stone-200 px-4 py-3 pr-12 outline-none focus:border-orange-500" />
               <button type="button" onClick={() => setShowNew(!showNew)} className="absolute right-3 top-3.5 text-stone-400">{showNew ? <EyeOff size={18} /> : <Eye size={18} />}</button>
             </div>
           </label>
           <label className="text-sm font-semibold">Confirm new password
             <div className="relative">
-              <input value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} type={showConfirm ? 'text' : 'password'} minLength={6} placeholder="Re-enter the new password" className="mt-1 w-full rounded-xl border border-stone-200 px-4 py-3 pr-12 outline-none focus:border-orange-500" />
+              <input value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} type={showConfirm ? 'text' : 'password'} minLength={8} placeholder="Re-enter the new password" className="mt-1 w-full rounded-xl border border-stone-200 px-4 py-3 pr-12 outline-none focus:border-orange-500" />
               <button type="button" onClick={() => setShowConfirm(!showConfirm)} className="absolute right-3 top-3.5 text-stone-400">{showConfirm ? <EyeOff size={18} /> : <Eye size={18} />}</button>
             </div>
           </label>

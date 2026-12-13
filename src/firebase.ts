@@ -4,10 +4,15 @@ import {
   browserPopupRedirectResolver,
   inMemoryPersistence,
   initializeAuth,
+  FacebookAuthProvider,
   GoogleAuthProvider,
+  OAuthProvider,
+  getRedirectResult,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   type Auth,
+  type AuthProvider,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
@@ -61,8 +66,17 @@ export const auth: Auth = initializeAuth(app, {
   persistence: [browserLocalPersistence, inMemoryPersistence],
   popupRedirectResolver: browserPopupRedirectResolver,
 });
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const facebookProvider = new FacebookAuthProvider();
+facebookProvider.addScope('email');
+facebookProvider.addScope('public_profile');
+
+export const appleProvider = new OAuthProvider('apple.com');
+appleProvider.addScope('email');
+appleProvider.addScope('name');
 
 export const isFirebaseConfigured = Boolean(
   firebaseConfig?.projectId && firebaseConfig?.apiKey && firebaseConfig?.firestoreDatabaseId
@@ -114,24 +128,98 @@ if (typeof window !== 'undefined') {
   void testConnection();
 }
 
+export type FirebaseSocialProvider = 'google' | 'facebook' | 'apple';
+
+function mapProviderLabel(provider: FirebaseSocialProvider): string {
+  if (provider === 'facebook') return 'Facebook';
+  if (provider === 'apple') return 'Apple';
+  return 'Google';
+}
+
+function getProviderInstance(provider: FirebaseSocialProvider): AuthProvider {
+  if (provider === 'facebook') return facebookProvider;
+  if (provider === 'apple') return appleProvider;
+  return googleProvider;
+}
+
+async function signInWithProviderPopupOrRedirect(provider: FirebaseSocialProvider): Promise<{
+  user: FirebaseUser;
+  idToken: string;
+  provider: FirebaseSocialProvider;
+}> {
+  const instance = getProviderInstance(provider);
+  const label = mapProviderLabel(provider);
+  try {
+    const credential = await signInWithPopup(auth, instance);
+    const idToken = await credential.user.getIdToken();
+    return { user: credential.user, idToken, provider };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/popup-blocked') {
+      await signInWithRedirect(auth, instance);
+      throw new Error(`OAUTH_REDIRECT_INITIATED:${provider}`);
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        `${label} Sign-In is not enabled in Firebase Authentication yet. Enable the ${label} provider in Firebase Console (or configure server ${label} OAuth credentials).`
+      );
+    }
+    throw err;
+  }
+}
+
 export async function signInWithGoogleFirebase(): Promise<{
   user: FirebaseUser;
   idToken: string;
+  provider: FirebaseSocialProvider;
 }> {
-  const credential = await signInWithPopup(auth, googleProvider);
-  const idToken = await credential.user.getIdToken();
-  return { user: credential.user, idToken };
+  return signInWithProviderPopupOrRedirect('google');
+}
+
+export async function signInWithFacebookFirebase(): Promise<{
+  user: FirebaseUser;
+  idToken: string;
+  provider: FirebaseSocialProvider;
+}> {
+  return signInWithProviderPopupOrRedirect('facebook');
+}
+
+export async function signInWithAppleFirebase(): Promise<{
+  user: FirebaseUser;
+  idToken: string;
+  provider: FirebaseSocialProvider;
+}> {
+  return signInWithProviderPopupOrRedirect('apple');
+}
+
+export async function consumeFirebaseRedirectResult(): Promise<{
+  user: FirebaseUser;
+  idToken: string;
+  provider: FirebaseSocialProvider;
+} | null> {
+  try {
+    const result = await getRedirectResult(auth);
+    if (!result?.user) return null;
+    const providerId = result.providerId || result.user.providerData?.[0]?.providerId || '';
+    const provider: FirebaseSocialProvider = providerId.includes('facebook')
+      ? 'facebook'
+      : providerId.includes('apple')
+        ? 'apple'
+        : 'google';
+    const idToken = await result.user.getIdToken();
+    return { user: result.user, idToken, provider };
+  } catch {
+    return null;
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {
   await firebaseSignOut(auth).catch(() => {});
 }
 
-export async function syncFirebaseUserRecords(
-  firebaseUser: FirebaseUser,
-  role: 'user' | 'temple_staff' | 'admin' | 'owner' = 'user'
-): Promise<void> {
-  if (!firebaseUser.emailVerified) return;
+// OAuth sign-in sync strictly persists regular devotee user records only.
+export async function syncFirebaseUserRecords(firebaseUser: FirebaseUser): Promise<void> {
+  if (!firebaseUser.uid) return;
   const uid = firebaseUser.uid;
   const userRef = doc(db, 'users', uid);
   const privateRef = doc(db, 'users', uid, 'private', 'info');
@@ -172,24 +260,8 @@ export async function syncFirebaseUserRecords(
       );
     }
 
-    if (role === 'admin' || role === 'owner') {
-      const adminRef = doc(db, 'admins', uid);
-      const adminSnap = await getDoc(adminRef);
-      if (!adminSnap.exists()) {
-        batch.set(adminRef, {
-          uid,
-          email: (firebaseUser.email || '').slice(0, 160),
-          role,
-          createdBy: uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-
     await batch.commit();
   } catch (error) {
-    // Do not break login flow if Firestore write fails, but log structured error info
     const errInfo = {
       error: error instanceof Error ? error.message : String(error),
       operationType: OperationType.WRITE,

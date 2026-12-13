@@ -132,7 +132,8 @@ export default function App() {
   const countdown = useCountdown(activePujaTarget);
   const { msg, show, toast } = useToast();
   const [adminOpen, setAdminOpen] = useState(false);
-  const { user, profile, signOut } = useAuth();
+  const { user, profile, authKind, signOut } = useAuth();
+  const isVerifiedAdmin = authKind === 'admin' && Boolean(profile && ['admin', 'owner'].includes(profile.role));
 
   const isStaleDefaultNotice =
     Boolean(config.notice) && /10\s+October\s+2026/i.test(config.notice);
@@ -206,7 +207,7 @@ export default function App() {
             <PWAInstallButton compact />
             {user ? (
               <>
-                <a href={profile && ['admin', 'owner'].includes(profile.role) ? '/admin' : '/account'} className="signin-btn">
+                <a href={isVerifiedAdmin ? '/admin' : '/account'} className="signin-btn">
                   {profile?.avatar_url ? (
                     <img src={profile.avatar_url} alt="" className="signin-avatar" />
                   ) : (
@@ -218,7 +219,12 @@ export default function App() {
                   <LogOut size={16} />
                 </button>
               </>
-            ) : null}
+            ) : (
+              <a href="/user-login" className="signin-btn" data-testid="nav-user-signin">
+                <UserCircle size={17} />
+                <span>Sign in</span>
+              </a>
+            )}
           </div>
         </div>
       </nav>
@@ -544,10 +550,10 @@ export default function App() {
           <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
             <a className="linkbtn" href="/panjika">Bangla Panjika</a>
             <a className="linkbtn" href="/hours">Temple hours</a>
-            <a className="linkbtn" href={user && profile && ['admin', 'owner'].includes(profile.role) ? '/admin' : '/login'}>
+            <a className="linkbtn" href={isVerifiedAdmin ? '/admin' : '/login'}>
               Admin panel
             </a>
-            {user && profile && ['admin', 'owner'].includes(profile.role) && (
+            {isVerifiedAdmin && (
               <button type="button" className="linkbtn" onClick={() => setAdminOpen(true)}>
                 Quick edit
               </button>

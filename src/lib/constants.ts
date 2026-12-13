@@ -60,13 +60,6 @@ export interface FeedbackEntry {
   created_at: number;
 }
 
-export const ADMIN_EMAILS = [
-  'adhikarygamingyt@gmail.com',
-  'burikalimatabusiness@gmail.com',
-  'burikalimata2026@gmail.com',
-  'adhikaryprivetlimited@gmail.com',
-];
-
 export const MAPQ = 'Buri+Kali+Mata+Jiaganj+Murshidabad+West+Bengal';
 
 export const DEFAULT_CONFIG: SiteConfig = {

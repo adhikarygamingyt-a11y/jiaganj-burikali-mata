@@ -3,7 +3,6 @@ import { supabase } from '@/lib/supabase';
 import { DEFAULT_CONFIG, mergeConfig } from '@/lib/constants';
 import type { SiteConfig, GalleryItem } from '@/lib/supabase';
 import { syncSiteConfigToFirestore, syncSiteLogoToFirestore } from '@/firebase';
-import { syncSiteConfigToFirestore, syncSiteLogoToFirestore } from '@/firebase';
 
 export function useSiteData() {
   const [config, setConfig] = useState<SiteConfig>(DEFAULT_CONFIG);
