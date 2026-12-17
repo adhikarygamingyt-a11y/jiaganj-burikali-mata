@@ -552,7 +552,7 @@ export async function createServer() {
       return;
     }
     const adminEntry = findAuthorizedAdminEntry(db, email);
-    if (!adminEntry || adminEntry.role !== 'owner') {
+    if (!adminEntry) {
       res.status(403).json({ error: 'Invalid credentials or insufficient permissions.' });
       return;
     }
@@ -562,8 +562,9 @@ export async function createServer() {
       return;
     }
     const now = new Date().toISOString();
+    const assignedRole = adminEntry.role;
     if (!db.admin_accounts.some((a) => a.email.toLowerCase() === email)) {
-      db.admin_accounts.push({ email, role: 'owner', created_by: null, created_at: now });
+      db.admin_accounts.push({ email, role: assignedRole, created_by: null, created_at: now });
     }
     let profile = db.profiles.find((p) => p.email.toLowerCase() === email && p.account_type !== 'user');
     if (!profile) {
@@ -573,7 +574,7 @@ export async function createServer() {
         email,
         full_name: fullName,
         avatar_url: null,
-        role: 'owner',
+        role: assignedRole,
         account_type: 'admin',
         status: 'active',
         created_at: now,
@@ -582,15 +583,15 @@ export async function createServer() {
       };
       db.profiles.push(profile);
     } else {
-      profile.role = 'owner';
+      profile.role = assignedRole;
       profile.account_type = 'admin';
       profile.password_hash = hashPassword(password);
       profile.last_login_at = now;
     }
     if (!db.admins.some((a) => a.profile_id === profile!.id)) {
-      db.admins.push({ id: crypto.randomUUID(), profile_id: profile.id, role: 'owner', created_by: null, created_at: now });
+      db.admins.push({ id: crypto.randomUUID(), profile_id: profile.id, role: assignedRole, created_by: null, created_at: now });
     }
-    logAdminActivity(db, email, 'Completed initial owner password setup');
+    logAdminActivity(db, email, `Completed initial ${assignedRole} password setup`);
     saveDb(db);
     const token = signToken({ sub: profile.id, email, kind: 'admin', authMethod: 'password' });
     setSessionCookie(res, req, token);

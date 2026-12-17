@@ -211,7 +211,7 @@ export function HelperWidget() {
                     <span key={idx}>{part.replace(/^\s*[*#]+\s+/gm, '• ')}</span>
                   )
                 )}
-                {msg.from === 'helper' && msg.fallback && (settings?.contact_email || settings?.contact_phone || config.email) && (
+                {msg.from === 'helper' && msg.fallback && (settings?.contact_email || settings?.contact_phone || config.email || config.phone) && (
                   <div className="mt-2.5 flex flex-wrap gap-2">
                     {(settings?.contact_email || config.email) && (
                       <a
@@ -222,9 +222,9 @@ export function HelperWidget() {
                         <Mail size={13} /> Contact administration
                       </a>
                     )}
-                    {settings?.contact_phone && (
+                    {(settings?.contact_phone || config.phone) && (
                       <a
-                        href={`tel:${settings.contact_phone}`}
+                        href={`tel:${(settings?.contact_phone || config.phone).replace(/\s+/g, '')}`}
                         className="inline-flex items-center gap-1.5 rounded-full bg-stone-200 px-3 py-1.5 text-xs font-bold text-stone-700"
                       >
                         <Phone size={13} /> Call

@@ -239,7 +239,7 @@ function createInitialDb(): DbState {
         welcome_message: 'নমস্কার! 😊 জিয়াগঞ্জ শ্রীশ্রী বুড়ি কালী মাতা ওয়েবসাইটের AI সহায়ক-এ আপনাকে স্বাগতম। সাধারণ জ্ঞান, পড়াশোনা বা মন্দিরের যেকোনো তথ্য বাংলায় জিজ্ঞাসা করুন!',
         fallback_message: 'দুঃখিত, এই তথ্যটি বর্তমানে আমাদের কাছে উপলব্ধ নেই। সঠিক তথ্যের জন্য অনুগ্রহ করে মন্দিরের প্রশাসনের সঙ্গে যোগাযোগ করুন।',
         contact_email: DEFAULT_CONFIG.email,
-        contact_phone: '',
+        contact_phone: DEFAULT_CONFIG.phone,
         accent_color: '#d6212d',
         language: 'bn',
         allow_images: false,

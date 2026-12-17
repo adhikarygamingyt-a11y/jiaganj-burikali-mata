@@ -1,12 +1,16 @@
-import { useState } from 'react';
-import { Camera, LogOut, Save, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Camera, Lock, LogOut, Save, ShieldCheck } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 
 export default function AccountPage() {
-  const { user, profile, signOut, refreshProfile } = useAuth();
+  const { user, profile, authKind, signOut, refreshProfile } = useAuth();
   const [name, setName] = useState(profile?.full_name ?? '');
   const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    setName(profile?.full_name ?? '');
+  }, [profile?.full_name]);
 
   const save = async () => {
     if (!user) return;
@@ -20,20 +24,31 @@ export default function AccountPage() {
 
   if (!user || !profile) return null;
   const providers = Array.isArray(profile.providers) ? profile.providers : [];
+  const isVerifiedAdmin = authKind === 'admin';
 
   return (
-    <main className="min-h-screen bg-[#fff8ed] px-4 py-10 text-stone-900">
+    <main className="min-h-screen bg-[#fff8ed] px-4 pt-10 pb-24 text-stone-900">
       <div className="mx-auto max-w-2xl">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <a href="/" className="font-black text-orange-800">
             ← Back to Shri Shri Buri Kali Mata
           </a>
-          <button
-            onClick={() => void signOut().then(() => window.location.replace('/'))}
-            className="flex items-center gap-2 rounded-xl border border-orange-200 px-3 py-2 text-sm font-bold text-orange-700"
-          >
-            <LogOut size={16} /> Sign out
-          </button>
+          <div className="flex items-center gap-2">
+            <a
+              href={isVerifiedAdmin ? '/admin' : '/login'}
+              data-testid="account-admin-portal-link"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 px-3 py-2 text-sm font-bold text-white shadow-sm hover:bg-orange-700"
+            >
+              <Lock size={15} />
+              <span>{isVerifiedAdmin ? 'Admin Panel →' : 'Admin Login →'}</span>
+            </a>
+            <button
+              onClick={() => void signOut().then(() => window.location.replace('/'))}
+              className="flex items-center gap-2 rounded-xl border border-orange-200 px-3 py-2 text-sm font-bold text-orange-700 hover:bg-orange-50"
+            >
+              <LogOut size={16} /> Sign out
+            </button>
+          </div>
         </div>
 
         <section className="mt-8 rounded-3xl border border-orange-100 bg-white p-6 shadow-xl shadow-orange-900/5">
@@ -88,6 +103,23 @@ export default function AccountPage() {
             {message && <p className="text-sm font-semibold text-orange-700">{message}</p>}
           </div>
         </section>
+
+        <div
+          data-testid="devotee-portal-notice"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-950"
+        >
+          <p>
+            {isVerifiedAdmin
+              ? 'You have an active Administrator session.'
+              : 'You are viewing your regular Devotee Account. Admin Panel requires separate private Email & Password sign-in.'}
+          </p>
+          <a
+            href={isVerifiedAdmin ? '/admin' : '/login'}
+            className="font-bold text-orange-800 underline underline-offset-4 hover:text-orange-950"
+          >
+            {isVerifiedAdmin ? 'Go to Admin Panel →' : 'Open Private Admin Login →'}
+          </a>
+        </div>
       </div>
     </main>
   );

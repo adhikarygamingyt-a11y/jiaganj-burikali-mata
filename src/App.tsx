@@ -176,7 +176,12 @@ export default function App() {
   const aboutParagraphs = config.about.split(/\n\s*\n/).filter((p) => p.trim());
 
   const copyEmail = () => {
-    navigator.clipboard.writeText(config.email).then(() => toast('Copied')).catch(() => {});
+    navigator.clipboard.writeText(config.email).then(() => toast('Email copied')).catch(() => {});
+  };
+
+  const copyPhone = () => {
+    if (!config.phone) return;
+    navigator.clipboard.writeText(config.phone).then(() => toast('Mobile number copied')).catch(() => {});
   };
 
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -213,17 +218,35 @@ export default function App() {
                   ) : (
                     <UserCircle size={18} />
                   )}
-                  <span>{profile?.full_name || profile?.email || 'Account'}</span>
+                  <span>{isVerifiedAdmin ? 'Admin Panel' : profile?.full_name || profile?.email || 'Account'}</span>
                 </a>
+                {!isVerifiedAdmin && (
+                  <a
+                    href="/login"
+                    data-testid="nav-admin-link"
+                    className="inline-flex items-center rounded-full border border-[#e6b250]/45 px-2.5 py-1 text-xs font-semibold text-[#e6b250] transition hover:bg-[#e6b250]/15"
+                  >
+                    Admin
+                  </a>
+                )}
                 <button onClick={() => void signOut()} className="signin-btn signin-logout" aria-label="Sign out">
                   <LogOut size={16} />
                 </button>
               </>
             ) : (
-              <a href="/user-login" className="signin-btn" data-testid="nav-user-signin">
-                <UserCircle size={17} />
-                <span>Sign in</span>
-              </a>
+              <>
+                <a href="/user-login" className="signin-btn" data-testid="nav-user-signin">
+                  <UserCircle size={17} />
+                  <span>Sign in</span>
+                </a>
+                <a
+                  href="/login"
+                  data-testid="nav-admin-link"
+                  className="inline-flex items-center rounded-full border border-[#e6b250]/45 px-2.5 py-1 text-xs font-semibold text-[#e6b250] transition hover:bg-[#e6b250]/15"
+                >
+                  Admin
+                </a>
+              </>
             )}
           </div>
         </div>
@@ -509,9 +532,15 @@ export default function App() {
                   </a>
                 </div>
                 {config.phone && (
-                  <p className="hint" style={{ marginTop: '0.9rem' }}>
-                    Phone / WhatsApp: {config.phone}
-                  </p>
+                  <div className="mailrow" style={{ marginTop: '0.85rem' }} data-testid="contact-phone-row">
+                    <code>{config.phone}</code>
+                    <button className="btn small" type="button" onClick={copyPhone}>
+                      Copy number
+                    </button>
+                    <a className="btn small" href={`tel:${config.phone.replace(/\s+/g, '')}`}>
+                      Call / Mobile
+                    </a>
+                  </div>
                 )}
                 <div className="socials">
                   {Object.keys(SOCIAL_NAMES).map((k) => {
@@ -545,6 +574,14 @@ export default function App() {
             <small>© {new Date().getFullYear()} Shri Shri Buri Kali Mata, Jiaganj, Murshidabad</small>
             <p className="mt-1 text-sm font-medium text-[#e6b250]" data-testid="official-footer-credit">
               This Website Is Made By Sri Sri Burikali Mata Officials
+            </p>
+            <p className="mt-1 text-xs text-[#b9a495]" data-testid="footer-contact-line">
+              {config.phone ? (
+                <>
+                  Mobile: <a href={`tel:${config.phone.replace(/\s+/g, '')}`} className="text-[#f4e8d6] underline-offset-2 hover:underline">{config.phone}</a> ·{' '}
+                </>
+              ) : null}
+              Email: <a href={`mailto:${config.email}`} className="text-[#f4e8d6] underline-offset-2 hover:underline">{config.email}</a>
             </p>
           </div>
           <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>

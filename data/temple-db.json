@@ -32,8 +32,8 @@
         },
         "pujaLabel": "Kali Puja 2026 · Nishita Kaal (approx.)",
         "pujaAt": "2026-11-08T23:44",
-        "email": "burikalimata2026@gmail.com",
-        "phone": "",
+        "email": "burikalimatabusiness@gmail.com",
+        "phone": "8170847192",
         "address": "Jiaganj, Murshidabad, West Bengal 742123",
         "mapUrl": "https://www.google.com/maps/search/?api=1&query=Buri+Kali+Mata+Jiaganj+Murshidabad+West+Bengal",
         "social": {
@@ -157,7 +157,29 @@
   ],
   "gallery": [],
   "feedback": [],
-  "profiles": [],
+  "profiles": [
+    {
+      "id": "usr_c5028aa0cd2845b3aa97",
+      "email": "adhikarygamingyt@gmail.com",
+      "full_name": "ADHIKARY GAMING90YT",
+      "avatar_url": "https://lh3.googleusercontent.com/a/ACg8ocIcxKT6ubB76WW0RjI07zLaQ4er1NuqoIW-Cb6rd1ZGPoj6Lw=s96-c",
+      "role": "user",
+      "account_type": "user",
+      "status": "active",
+      "created_at": "2026-12-17T13:23:09.546Z",
+      "last_login_at": "2026-12-17T13:23:09.546Z",
+      "password_hash": null,
+      "oauth_identities": [
+        {
+          "provider": "google",
+          "providerUid": "vDyPzIzeMfRVwK9m2fTMnuDX8Ot1",
+          "email": "adhikarygamingyt@gmail.com",
+          "isPrivateRelay": false,
+          "linkedAt": "2026-12-17T13:23:09.546Z"
+        }
+      ]
+    }
+  ],
   "admins": [],
   "admin_accounts": [
     {
@@ -341,8 +363,8 @@
       "bot_name": "HELPER OF BURUKALIMATA",
       "welcome_message": "নমস্কার! 😊 জিয়াগঞ্জ শ্রীশ্রী বুড়ি কালী মাতা ওয়েবসাইটের AI সহায়ক-এ আপনাকে স্বাগতম। সাধারণ জ্ঞান, পড়াশোনা বা মন্দিরের যেকোনো তথ্য বাংলায় জিজ্ঞাসা করুন!",
       "fallback_message": "দুঃখিত, এই তথ্যটি বর্তমানে আমাদের কাছে উপলব্ধ নেই। সঠিক তথ্যের জন্য অনুগ্রহ করে মন্দিরের প্রশাসনের সঙ্গে যোগাযোগ করুন।",
-      "contact_email": "burikalimata2026@gmail.com",
-      "contact_phone": "",
+      "contact_email": "burikalimatabusiness@gmail.com",
+      "contact_phone": "8170847192",
       "accent_color": "#d6212d",
       "language": "bn",
       "allow_images": false,
@@ -376,6 +398,15 @@
   "admin_activity": [],
   "login_history": [],
   "admin_notifications": [
+    {
+      "id": "fedfcc47-a0a9-4912-a364-131ae2086232",
+      "type": "donation_submitted",
+      "message": "New ₹5000.00 UPI donation awaiting verification (Ref: BKM-20261217-F3B8PU, UTR: 817084719256)",
+      "actor_id": null,
+      "target_id": "don_d31a92445e804811",
+      "read": false,
+      "created_at": "2026-12-17T13:22:38.437Z"
+    },
     {
       "id": "e00f6206-3557-4d40-833a-ccf0bdf213d1",
       "type": "donation_submitted",
@@ -420,8 +451,8 @@
   },
   "festival_overrides": [],
   "festival_snapshot": {
-    "generatedAt": "2026-12-13T09:52:08.606Z",
-    "istDate": "2026-12-13",
+    "generatedAt": "2026-12-17T13:22:35.763Z",
+    "istDate": "2026-12-17",
     "source": "Automated Astronomical Hindu Panchang (IST)",
     "verified": true,
     "fallbackUsed": false,
@@ -1373,6 +1404,25 @@
     "customQrDataUrl": null,
     "updatedAt": "2026-12-13T09:49:25.407Z"
   },
-  "donations": [],
+  "donations": [
+    {
+      "id": "don_d31a92445e804811",
+      "referenceCode": "BKM-20261217-F3B8PU",
+      "donorName": "ভক্ত (Devotee)",
+      "donorPhone": "",
+      "donorEmail": "",
+      "amount": 5000,
+      "utr": "817084719256",
+      "paymentApp": "paytm",
+      "donorNote": "",
+      "status": "pending",
+      "adminNote": "",
+      "rejectionReason": "",
+      "verifiedBy": null,
+      "verifiedAt": null,
+      "createdAt": "2026-12-17T13:22:38.437Z",
+      "updatedAt": "2026-12-17T13:22:38.437Z"
+    }
+  ],
   "password_reset_tokens": []
 }

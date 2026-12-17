@@ -222,7 +222,7 @@ export function buildChatbotSystemInstruction(params: {
       ? `পরবর্তী অমাবস্যা পূজা: ${config.amavasya.date}${config.amavasya.time ? `, সময় ${config.amavasya.time}` : ''}। ${config.amavasya.note || ''}`
       : 'প্রতি অমাবস্যায় মন্দিরে বিশেষ পূজা হয়।',
     nearbyText ? `কাছাকাছি দর্শনীয় স্থান: ${nearbyText}` : '',
-    `যোগাযোগ: ইমেইল ${config?.email ?? 'burikalimata2026@gmail.com'}${config?.phone ? `, ফোন/হোয়াটসঅ্যাপ ${config.phone}` : ''}।`,
+    `যোগাযোগ: ইমেইল ${config?.email ?? 'burikalimatabusiness@gmail.com'}, ফোন/হোয়াটসঅ্যাপ ${config?.phone || '8170847192'}।`,
     `সোশ্যাল মিডিয়া: YouTube (${config?.social?.youtube || 'নেই'}), Facebook (${config?.social?.facebook || 'নেই'}), Instagram (${config?.social?.instagram || 'নেই'})।`,
     'ওয়েবসাইটের পরিষেবা: স্মার্ট বাংলা পঞ্জিকা (/panjika ও #panjika), মন্দিরের সময়সূচি (/hours), পূজার কাউন্টডাউন, প্রদীপ প্রজ্জ্বলন, ফটো গ্যালারি, পূজার ভিডিও, কমিটি মতামত ফর্ম, অ্যাডমিন-নিয়ন্ত্রিত আবহ সঙ্গীত, এবং Android/PWA ইনস্টল সুবিধা।',
   ].filter(Boolean);
@@ -235,7 +235,7 @@ export function buildChatbotSystemInstruction(params: {
 
 ২. সততা ও নির্ভুলতা নীতি:
 - মন্দির ও ওয়েবসাইট সংক্রান্ত প্রশ্নের উত্তর নিচের যাচাইকৃত তথ্য থেকে দাও।
-- কোনো নির্দিষ্ট তথ্য (যেমন অপ্রকাশিত ফোন নম্বর, অজানা অনুদান বা বিশেষ বুকিং নিয়ম) নিচের তালিকায় না থাকলে কখনোই বানিয়ে বা অনুমান করে বলবে না; স্পষ্টভাবে জানাবে যে তথ্যটি বর্তমানে উপলব্ধ নয় এবং মন্দির কমিটির ইমেইলে (${config?.email ?? 'burikalimata2026@gmail.com'}) যোগাযোগ করার পরামর্শ দেবে।
+- কোনো নির্দিষ্ট তথ্য (যেমন অজানা অনুদান বা বিশেষ বুকিং নিয়ম) নিচের তালিকায় না থাকলে কখনোই বানিয়ে বা অনুমান করে বলবে না; স্পষ্টভাবে জানাবে যে তথ্যটি বর্তমানে উপলব্ধ নয় এবং মন্দির কমিটির ইমেইল (${config?.email ?? 'burikalimatabusiness@gmail.com'}) বা মোবাইল নম্বরে (${config?.phone || '8170847192'}) যোগাযোগ করার পরামর্শ দেবে।
 
 যাচাইকৃত মন্দির ও ওয়েবসাইট তথ্য:
 ${websiteFacts.map((f) => `- ${f}`).join('\n')}
@@ -357,9 +357,9 @@ export function matchVerifiedTempleKnowledge(params: {
       return `২০২৬ সালের প্রধান কালী পূজা রবিবার, ৮ নভেম্বর ২০২৬ (নিশীথ কাল, প্রায় রাত ১১:৪৪ মিনিটে) অনুষ্ঠিত হবে।${amav}`;
     }
     if (/contact|email|phone|committee|mail|যোগাযোগ|ইমেইল|ফোন/.test(qLower)) {
-      const email = contactEmail || config?.email || 'burikalimata2026@gmail.com';
-      const phone = contactPhone || config?.phone;
-      return `মন্দির কমিটির সঙ্গে ${email}${phone ? ` অথবা ${phone}` : ''} ঠিকানায় যোগাযোগ করতে পারেন।`;
+      const email = contactEmail || config?.email || 'burikalimatabusiness@gmail.com';
+      const phone = contactPhone || config?.phone || '8170847192';
+      return `মন্দির কমিটির সঙ্গে ${email}${phone ? ` অথবা মোবাইল ${phone}` : ''} নম্বরে যোগাযোগ করতে পারেন।`;
     }
     if (/priest|purohit|পুরোহিত/.test(qLower)) {
       return `প্রধান পুরোহিত: ${config?.priest ?? 'রবীন্দ্রনাথ চক্রবর্তী (রবি)'} এবং সহকারী পুরোহিত: ${config?.assistant ?? 'অর্ণব অধিকারী (রনি)'}।`;

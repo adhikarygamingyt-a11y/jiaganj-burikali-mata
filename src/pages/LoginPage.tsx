@@ -144,7 +144,7 @@ export default function LoginPage() {
   };
 
   return (
-    <main className="min-h-screen bg-[#fff8ed] flex items-center justify-center px-4 py-10 text-stone-900">
+    <main className="min-h-screen bg-[#fff8ed] flex items-center justify-center px-4 pt-10 pb-24 text-stone-900">
       <div className="w-full max-w-md">
         <a href="/" className="text-orange-700 font-semibold">
           ← Back to the temple website
@@ -172,6 +172,12 @@ export default function LoginPage() {
           {needsOwnerSetup && view === 'login' && !isSupabaseConfigured && (
             <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-900">
               <b>Initial Setup:</b> Enter an authorized administrator email and choose a strong password (minimum 8 characters) to activate management access.
+            </div>
+          )}
+
+          {!loading && user && authKind !== 'admin' && view === 'login' && (
+            <div className="mt-3 rounded-2xl border border-orange-200 bg-orange-50 px-4 py-3 text-xs leading-relaxed text-orange-900">
+              Signed in as Devotee (<b>{user.email}</b>). Sign in below with your Administrator email and password to switch to the Admin Panel.
             </div>
           )}
 

@@ -94,8 +94,8 @@ export const DEFAULT_CONFIG: SiteConfig = {
   },
   pujaLabel: 'Kali Puja 2026 · Nishita Kaal (approx.)',
   pujaAt: '2026-11-08T23:44',
-  email: 'burikalimata2026@gmail.com',
-  phone: '',
+  email: 'burikalimatabusiness@gmail.com',
+  phone: '8170847192',
   address: 'Jiaganj, Murshidabad, West Bengal 742123',
   mapUrl: 'https://www.google.com/maps/search/?api=1&query=' + MAPQ,
   social: {
