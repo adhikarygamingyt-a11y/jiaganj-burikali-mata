@@ -26,7 +26,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -66,7 +65,11 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || '' }}
         run: |
           set -euo pipefail
-          npm ci
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund
+          fi
           npm run build
           npx cap sync android
 
@@ -243,6 +246,6 @@ jobs:
               "" \
               "- **Release Status:** Failed (step outcome: \`${RELEASE_OUTCOME}\`)" \
               "- **Debug APK Build:** Succeeded" \
-              "- **Backup Artifact (\`app-debug-apk\`):** Status \`${UPLOAD_OUTCOME}\` — download directly from the **Artifacts** section of this workflow run." \
+              "- **Backup Artifact (\`app-debug-apk\`):** Status \`${UPLOAD_OUTCOME}\` - download directly from the **Artifacts** section of this workflow run." \
               >> "$GITHUB_STEP_SUMMARY"
           fi

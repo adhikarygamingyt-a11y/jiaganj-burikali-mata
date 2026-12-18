@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import { Camera, Lock, LogOut, Save, ShieldCheck } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
+import { useSiteData } from '@/hooks/useSiteData';
 
 export default function AccountPage() {
   const { user, profile, authKind, signOut, refreshProfile } = useAuth();
+  const { logo } = useSiteData();
   const [name, setName] = useState(profile?.full_name ?? '');
   const [message, setMessage] = useState('');
 
@@ -30,8 +32,14 @@ export default function AccountPage() {
     <main className="min-h-screen bg-[#fff8ed] px-4 pt-10 pb-24 text-stone-900">
       <div className="mx-auto max-w-2xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <a href="/" className="font-black text-orange-800">
-            ← Back to Shri Shri Buri Kali Mata
+          <a href="/" className="inline-flex items-center gap-2 font-black text-orange-800">
+            <img
+              src={logo}
+              alt="Shri Shri Buri Kali Mata logo"
+              data-testid="unified-temple-logo"
+              className="h-8 w-8 rounded-full border border-orange-200 object-cover"
+            />
+            <span>← Back to Shri Shri Buri Kali Mata</span>
           </a>
           <div className="flex items-center gap-2">
             <a

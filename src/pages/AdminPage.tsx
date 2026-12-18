@@ -101,7 +101,10 @@ export default function AdminPage() {
       <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-stone-200 bg-white/95 px-4 backdrop-blur md:px-8">
         <div className="flex items-center gap-3">
           <button className="md:hidden" onClick={() => setOpenMenu(!openMenu)}><Menu /></button>
-          <a href="/" className="text-xl font-black text-orange-700">Community Admin</a>
+          <a href="/" className="flex items-center gap-2.5 text-xl font-black text-orange-700">
+            <img src={logo} alt="Temple logo" data-testid="unified-temple-logo" className="h-8 w-8 rounded-full border border-orange-200 object-cover" />
+            <span>Community Admin</span>
+          </a>
           <span className="hidden rounded-full bg-orange-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-orange-700 sm:inline">{profile.role?.toUpperCase() || 'ADMIN'}</span>
         </div>
         <div className="flex items-center gap-3">

@@ -43,7 +43,7 @@ export type ChatIntent = 'greeting' | 'casual' | 'temple' | 'website' | 'general
 const DAY_NAMES_BN = ['রবিবার', 'সোমবার', 'মঙ্গলবার', 'বুধবার', 'বৃহস্পতিবার', 'শুক্রবার', 'শনিবার'];
 
 const TEMPLE_KEYWORDS_RE =
-  /temple|buri\s*kali|burikali|burukali|maa\s*kali|kali\s*mata|kali\s*puja|amavasya|puja|pujo|aarti|arti|priest|purohit|jiaganj|murshidabad|baluchar|timings?|opening|closing|darshan|diya|pradip|offering|hibiscus|joba|committee|donation|prasad|panjika|tithi|nakshatra|পঞ্জিকা|তিথি|নক্ষত্র|মন্দির|বুড়ি\s*কালী|বুড়িকালী|কালী|মা\s*কালী|পূজা|পুজো|আরতি|পুরোহিত|অমাবস্যা|পূর্ণিমা|জিয়াগঞ্জ|মুর্শিদাবাদ|সময়সূচি|খোলা|বন্ধ|প্রদীপ|অঞ্জলি|প্রসাদ|অনুদান|কমিটি|ঠিকানা|ম্যাপ|ফটো|ভিডিও/;
+  /temple|buri\s*kali|burikali|burukali|burikalika|maa\s*kali|kali\s*mata|kali\s*puja|amavasya|puja|pujo|aarti|arti|priest|purohit|jiaganj|murshidabad|baluchar|timings?|opening|closing|darshan|diya|pradip|offering|hibiscus|joba|committee|donation|prasad|panjika|tithi|nakshatra|পঞ্জিকা|তিথি|নক্ষত্র|মন্দির|বুড়ি\s*কালী|বুড়িকালী|বুড়ি\s*কালিকা|বুড়িকালিকা|কালী|মা\s*কালী|পূজা|পুজো|আরতি|পুরোহিত|অমাবস্যা|পূর্ণিমা|জিয়াগঞ্জ|মুর্শিদাবাদ|সময়সূচি|খোলা|বন্ধ|প্রদীপ|অঞ্জলি|প্রসাদ|অনুদান|কমিটি|ঠিকানা|ম্যাপ|ফটো|ভিডিও/;
 
 const WEBSITE_KEYWORDS_RE =
   /website|web\s*site|admin|login|apk|android|pwa|install|chatbot|helper|bgm|background\s*music|ওয়েবসাইট|অ্যাডমিন|লগইন|অ্যাপ/;
@@ -385,10 +385,10 @@ export function mapAiErrorMessage(err: unknown): { status: number; message: stri
       message: 'দুঃখিত, AI পরিষেবার অনুমোদনে সমস্যা হয়েছে। অনুগ্রহ করে মন্দিরের প্রশাসনের সঙ্গে যোগাযোগ করুন।',
     };
   }
-  if (lower.includes('network') || lower.includes('fetch') || lower.includes('timeout') || lower.includes('enotfound')) {
+  if (lower.includes('network') || lower.includes('fetch') || lower.includes('timeout') || lower.includes('abort') || lower.includes('deadline') || lower.includes('enotfound')) {
     return {
       status: 503,
-      message: 'দুঃখিত, ইন্টারনেট সংযোগ বা AI সার্ভারের সঙ্গে যোগাযোগ করা যাচ্ছে না। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+      message: 'দুঃখিত, AI সার্ভার থেকে উত্তর আসতে একটু বেশি সময় লাগছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন।',
     };
   }
   return {

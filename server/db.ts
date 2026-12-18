@@ -321,6 +321,34 @@ export function loadDb(): DbState {
       }
       if (!Array.isArray(cachedDb.donations)) cachedDb.donations = [];
       if (!Array.isArray(cachedDb.password_reset_tokens)) cachedDb.password_reset_tokens = [];
+
+      let migrated = false;
+      const sc = cachedDb.site_config?.[0]?.config;
+      if (sc) {
+        if (typeof sc.lead === 'string' && sc.lead.includes('মা কালীর')) {
+          sc.lead = sc.lead.replace(/মা কালীর/g, 'বুড়িকালিকা মাতার');
+          migrated = true;
+        }
+        if (Array.isArray(sc.bgm?.tracks)) {
+          for (const t of sc.bgm.tracks) {
+            if (typeof t.title === 'string' && t.title.includes('মা কালীর')) {
+              t.title = 'বুড়িকালিকা মাতার ধ্যান ও ভক্তি সুর (Burikalika Mata Meditation)';
+              migrated = true;
+            }
+          }
+          if (typeof sc.bgm.title === 'string' && sc.bgm.title.includes('মা কালীর')) {
+            sc.bgm.title = 'বুড়িকালিকা মাতার ধ্যান ও ভক্তি সুর (Burikalika Mata Meditation)';
+            migrated = true;
+          }
+        }
+      }
+      const unifiedLogo = cachedDb.site_logo?.[0]?.data || '/1791452453929.png';
+      if (cachedDb.chatbot_settings?.[0] && cachedDb.chatbot_settings[0].logo !== unifiedLogo) {
+        cachedDb.chatbot_settings[0].logo = unifiedLogo;
+        migrated = true;
+      }
+      if (migrated) saveDb(cachedDb);
+
       return cachedDb;
     } catch {
       // Fall back to fresh DB if file was corrupted

@@ -621,7 +621,8 @@ export const supabase = isSupabaseConfigured
 export async function invokeEdgeFunction<T = Record<string, unknown>>(
   fnName: 'admin-auth' | 'chat-ai' | 'create-admin' | 'social-sync',
   body: Record<string, unknown>,
-  accessToken?: string
+  accessToken?: string,
+  opts?: { signal?: AbortSignal }
 ): Promise<{ ok: boolean; status: number; data: T | null }> {
   const token = accessToken ?? getStoredToken() ?? undefined;
   const url = isSupabaseConfigured
@@ -637,6 +638,7 @@ export async function invokeEdgeFunction<T = Record<string, unknown>>(
     credentials: isSupabaseConfigured ? 'omit' : 'include',
     headers,
     body: JSON.stringify(body),
+    signal: opts?.signal,
   });
   const data = (await resp.json().catch(() => null)) as T | null;
   return { ok: resp.ok, status: resp.status, data };

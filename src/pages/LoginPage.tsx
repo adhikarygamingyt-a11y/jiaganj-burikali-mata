@@ -11,9 +11,11 @@ import {
   supabase,
 } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
+import { useSiteData } from '@/hooks/useSiteData';
 
 export default function LoginPage() {
   const { user, authKind, loading } = useAuth();
+  const { logo } = useSiteData();
   const initialToken =
     typeof window !== 'undefined'
       ? new URLSearchParams(window.location.search).get('resetToken') || ''
@@ -151,16 +153,26 @@ export default function LoginPage() {
         </a>
 
         <div className="mt-5 rounded-3xl bg-white p-7 shadow-xl shadow-orange-900/10 border border-orange-100">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.2em] text-orange-600">
-            <Lock size={14} /> Private Administration
-          </div>
-          <h1 className="mt-2 text-2xl font-bold">
+          <div className="flex items-center gap-3">
+            <img
+              src={logo}
+              alt="Shri Shri Buri Kali Mata logo"
+              data-testid="unified-temple-logo"
+              className="h-11 w-11 rounded-full border border-orange-200 object-cover shadow-sm"
+            />
+            <div>
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.2em] text-orange-600">
+                <Lock size={14} /> Private Administration
+              </div>
+              <h1 className="mt-0.5 text-2xl font-bold">
             {view === 'forgot'
               ? 'Reset administrator password'
               : view === 'reset'
                 ? 'Set new administrator password'
                 : 'Admin sign in'}
-          </h1>
+              </h1>
+            </div>
+          </div>
           <p className="mt-2 text-sm text-stone-600">
             {view === 'forgot'
               ? 'Enter your authorized administrator email to receive password reset instructions.'

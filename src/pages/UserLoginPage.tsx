@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, Eye, EyeOff, LoaderCircle, LogIn, Mail, UserPlus } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
+import { useSiteData } from '@/hooks/useSiteData';
 
 function friendlyUserAuthError(message: string): string {
   const lower = message.toLowerCase();
@@ -28,6 +29,7 @@ function friendlyUserAuthError(message: string): string {
 
 export default function UserLoginPage() {
   const { user, authKind, loading } = useAuth();
+  const { logo } = useSiteData();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -116,6 +118,12 @@ export default function UserLoginPage() {
 
         <div className="mt-5 rounded-3xl border border-[#e6b250]/25 bg-[#180b0f] p-7 shadow-2xl shadow-black/60">
           <div className="text-center">
+            <img
+              src={logo}
+              alt="Shri Shri Buri Kali Mata logo"
+              data-testid="unified-temple-logo"
+              className="mx-auto mb-3 h-14 w-14 rounded-full border-2 border-[#e6b250]/60 object-cover shadow-md"
+            />
             <p className="text-xs font-bold uppercase tracking-[0.22em] text-[#e6b250]">
               ভক্ত অ্যাকাউন্ট · Devotee Sign In
             </p>

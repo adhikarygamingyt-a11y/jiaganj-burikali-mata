@@ -1,12 +1,35 @@
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
-import { DEFAULT_CONFIG, mergeConfig } from '@/lib/constants';
+import { DEFAULT_CONFIG, DEFAULT_TEMPLE_LOGO, mergeConfig, resolveTempleLogo } from '@/lib/constants';
 import type { SiteConfig, GalleryItem } from '@/lib/supabase';
 import { syncSiteConfigToFirestore, syncSiteLogoToFirestore } from '@/firebase';
 
+const LOGO_UPDATED_EVENT = 'bkm:site-logo-updated';
+
+export function syncBrowserFavicon(logoUrl: string) {
+  if (typeof document === 'undefined') return;
+  const resolved = resolveTempleLogo(logoUrl);
+  const iconLinks = document.querySelectorAll<HTMLLinkElement>(
+    'link[rel="icon"], link[rel="apple-touch-icon"]'
+  );
+  iconLinks.forEach((link) => {
+    if (link.getAttribute('href') !== resolved) {
+      link.setAttribute('href', resolved);
+    }
+  });
+}
+
+function broadcastLogoInTab(logoUrl: string) {
+  const resolved = resolveTempleLogo(logoUrl);
+  syncBrowserFavicon(resolved);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<string>(LOGO_UPDATED_EVENT, { detail: resolved }));
+  }
+}
+
 export function useSiteData() {
   const [config, setConfig] = useState<SiteConfig>(DEFAULT_CONFIG);
-  const [logo, setLogo] = useState('');
+  const [logo, setLogo] = useState<string>(DEFAULT_TEMPLE_LOGO);
   const [gallery, setGallery] = useState<GalleryItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -14,6 +37,15 @@ export function useSiteData() {
     let configUnsub: (() => void) | null = null;
     let logoUnsub: (() => void) | null = null;
     let galleryUnsub: (() => void) | null = null;
+
+    const handleLocalLogoEvent = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      const resolved = resolveTempleLogo(detail);
+      setLogo(resolved);
+      syncBrowserFavicon(resolved);
+    };
+
+    window.addEventListener(LOGO_UPDATED_EVENT, handleLocalLogoEvent);
 
     (async () => {
       try {
@@ -27,9 +59,11 @@ export function useSiteData() {
           setConfig(mergeConfig(DEFAULT_CONFIG, cfgRes.data.config as Partial<SiteConfig>));
         }
 
-        if (logoRes.data?.data && typeof logoRes.data.data === 'string') {
-          setLogo(logoRes.data.data);
-        }
+        const initialLogo = resolveTempleLogo(
+          typeof logoRes.data?.data === 'string' ? logoRes.data.data : null
+        );
+        setLogo(initialLogo);
+        syncBrowserFavicon(initialLogo);
 
         if (galRes.data) setGallery(galRes.data as GalleryItem[]);
 
@@ -54,8 +88,9 @@ export function useSiteData() {
             { event: '*', schema: 'public', table: 'site_logo' },
             (payload) => {
               const d = payload.new as { data?: string } | null;
-              if (d?.data && typeof d.data === 'string') setLogo(d.data);
-              else setLogo('');
+              const nextLogo = resolveTempleLogo(typeof d?.data === 'string' ? d.data : null);
+              setLogo(nextLogo);
+              syncBrowserFavicon(nextLogo);
             }
           )
           .subscribe();
@@ -97,6 +132,7 @@ export function useSiteData() {
     })();
 
     return () => {
+      window.removeEventListener(LOGO_UPDATED_EVENT, handleLocalLogoEvent);
       configUnsub?.();
       logoUnsub?.();
       galleryUnsub?.();
@@ -113,18 +149,24 @@ export function useSiteData() {
   }, []);
 
   const saveLogo = useCallback(async (data: string) => {
+    const resolved = resolveTempleLogo(data);
     const { error } = await supabase
       .from('site_logo')
-      .upsert({ id: 1, data });
+      .upsert({ id: 1, data: resolved });
     if (error) throw error;
-    setLogo(data);
-    void syncSiteLogoToFirestore(data).catch(() => {});
+    setLogo(resolved);
+    broadcastLogoInTab(resolved);
+    void syncSiteLogoToFirestore(resolved).catch(() => {});
   }, []);
 
   const deleteLogo = useCallback(async () => {
-    const { error } = await supabase.from('site_logo').delete().eq('id', 1);
+    const { error } = await supabase
+      .from('site_logo')
+      .upsert({ id: 1, data: DEFAULT_TEMPLE_LOGO });
     if (error) throw error;
-    setLogo('');
+    setLogo(DEFAULT_TEMPLE_LOGO);
+    broadcastLogoInTab(DEFAULT_TEMPLE_LOGO);
+    void syncSiteLogoToFirestore(DEFAULT_TEMPLE_LOGO).catch(() => {});
   }, []);
 
   return { config, logo, gallery, loading, setConfig, saveConfig, saveLogo, deleteLogo };

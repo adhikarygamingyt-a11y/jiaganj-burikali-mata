@@ -1,6 +1,8 @@
 import { CheckCircle2, Smartphone, Terminal, Layers, ShieldCheck } from 'lucide-react';
+import { useSiteData } from '@/hooks/useSiteData';
 
 export function AndroidAppPanel() {
+  const { logo } = useSiteData();
   return (
     <>
       <div>
@@ -42,18 +44,18 @@ export function AndroidAppPanel() {
           </div>
           <div className="mt-4 flex items-center gap-4">
             <img
-              src="/icon-192.png"
-              alt="Android Launcher Icon"
+              src={logo}
+              alt="Unified App Logo"
               className="h-16 w-16 rounded-2xl border border-stone-200 object-cover"
             />
             <img
               src="/maskable-512.png"
-              alt="Adaptive Foreground Icon"
+              alt="Packaged Adaptive Launcher Icon"
               className="h-16 w-16 rounded-full border border-stone-200 object-cover"
             />
             <div className="text-xs text-stone-500">
               <p className="font-semibold text-stone-800">All mipmap densities generated</p>
-              <p className="mt-1">mdpi, hdpi, xhdpi, xxhdpi, xxxhdpi + adaptive icon XML + portrait/landscape splash screens.</p>
+              <p className="mt-1">In-app logos sync automatically from Photos &amp; logo. Native APK mipmaps include mdpi–xxxhdpi + splash screens.</p>
             </div>
           </div>
         </div>

@@ -61,12 +61,18 @@ export interface FeedbackEntry {
 }
 
 export const MAPQ = 'Buri+Kali+Mata+Jiaganj+Murshidabad+West+Bengal';
+export const DEFAULT_TEMPLE_LOGO = '/1791452453929.png';
+
+export function resolveTempleLogo(candidate?: string | null): string {
+  const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+  return trimmed || DEFAULT_TEMPLE_LOGO;
+}
 
 export const DEFAULT_CONFIG: SiteConfig = {
   notice:
     'অমাবস্যা পূজা · Amavasya puja starts at 1:00 PM on Saturday, 10 October 2026. Everyone is welcome. জয় মা!',
   lead:
-    'জিয়াগঞ্জের মা কালীর পবিত্র দরবার। Welcome, devotees. Here you will find puja dates, how to reach the temple, photos and videos from our celebrations and a way to write to the committee.',
+    'জিয়াগঞ্জের বুড়িকালিকা মাতার পবিত্র দরবার। Welcome, devotees. Here you will find puja dates, how to reach the temple, photos and videos from our celebrations and a way to write to the committee.',
   near: [
     {
       t: 'Jain temples of Jiaganj',
@@ -195,7 +201,7 @@ export const DEFAULT_CONFIG: SiteConfig = {
       },
       {
         id: 'preset-kali',
-        title: 'মা কালীর ধ্যান ও ভক্তি সুর (Maa Kali Meditation)',
+        title: 'বুড়িকালিকা মাতার ধ্যান ও ভক্তি সুর (Burikalika Mata Meditation)',
         url: '/audio/kali-meditation-bgm.mp3',
         source: 'preset',
         mimeType: 'audio/mpeg',

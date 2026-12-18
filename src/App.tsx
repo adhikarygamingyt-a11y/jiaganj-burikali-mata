@@ -15,7 +15,7 @@ import { LiveClockBanner } from '@/components/LiveClockBanner';
 import { PanjikaSection } from '@/components/PanjikaSection';
 import { DonationSection } from '@/components/DonationSection';
 import { useFestivalCalendar, type AutomatedFestivalItemDto } from '@/hooks/useFestivalCalendar';
-import { safeUrl, MAPQ, DEFAULT_CONFIG, parseVideoUrl } from '@/lib/constants';
+import { safeUrl, MAPQ, DEFAULT_CONFIG, parseVideoUrl, resolveTempleLogo } from '@/lib/constants';
 import type { SiteConfig } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { LogOut, UserCircle } from 'lucide-react';
@@ -170,7 +170,7 @@ export default function App() {
     };
   }, [adminOpen]);
 
-  const logoSrc = logo || '';
+  const logoSrc = resolveTempleLogo(logo);
   const mapUrl = safeUrl(config.mapUrl) || DEFAULT_CONFIG.mapUrl;
   const vids = config.videos.filter((v) => safeUrl(v.url));
   const aboutParagraphs = config.about.split(/\n\s*\n/).filter((p) => p.trim());
@@ -334,7 +334,7 @@ export default function App() {
           <section id="about">
             <div className="head scroll-in">
               <span className="eyebrow">About the Mother</span>
-              <h2>মা কালী, আমাদের বুড়ি মা</h2>
+              <h2>বুড়িকালিকা মাতা, আমাদের বুড়ি মা</h2>
             </div>
             <div className="about scroll-in">
               <div style={{ display: 'grid', gap: '1.4rem', alignContent: 'start', minWidth: 0 }}>

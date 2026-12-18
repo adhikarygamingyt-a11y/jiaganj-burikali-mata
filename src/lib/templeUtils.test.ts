@@ -1,7 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatTime, getTempleStatus } from './hoursUtils';
-import { mergeConfig, DEFAULT_CONFIG, safeUrl, safeAudioUrl, parseVideoUrl } from './constants';
+import {
+  mergeConfig,
+  DEFAULT_CONFIG,
+  DEFAULT_TEMPLE_LOGO,
+  resolveTempleLogo,
+  safeUrl,
+  safeAudioUrl,
+  parseVideoUrl,
+} from './constants';
 import { maskEmail } from './userUtils';
 import { getIstClockSnapshot, getGreetingForIstHour, toBnDigits } from './istClock';
 import {
@@ -19,6 +27,9 @@ import {
   mapAiErrorMessage,
 } from '../../server/chatPrompt';
 import {
+  FAST_CHAT_MODEL,
+  buildCandidateApiKeys,
+  buildInteractionInputFromHistory,
   checkAndRecordThrottle,
   dedupeInFlight,
   resetRateLimitState,
@@ -117,6 +128,16 @@ describe('constants & config merging + BGM URLs', () => {
     const shortYt = parseVideoUrl('https://youtu.be/zpRztDo_2KM');
     assert.ok(shortYt);
     assert.equal(shortYt.embedUrl, 'https://www.youtube.com/embed/zpRztDo_2KM');
+  });
+
+  it('uses unified DEFAULT_TEMPLE_LOGO fallback and বুড়িকালিকা মাতা branding', () => {
+    assert.equal(resolveTempleLogo(null), DEFAULT_TEMPLE_LOGO);
+    assert.equal(resolveTempleLogo('   '), DEFAULT_TEMPLE_LOGO);
+    assert.equal(resolveTempleLogo('data:image/png;base64,abc'), 'data:image/png;base64,abc');
+    assert.ok(DEFAULT_CONFIG.lead.includes('বুড়িকালিকা মাতা'));
+    assert.equal(DEFAULT_CONFIG.lead.includes('মা কালী'), false);
+    const kaliTrack = DEFAULT_CONFIG.bgm?.tracks.find((t) => t.id === 'preset-kali');
+    assert.ok(kaliTrack?.title.includes('বুড়িকালিকা মাতা'));
   });
 });
 
@@ -315,6 +336,37 @@ describe('geminiClient throttling, dedupe & exponential retry', () => {
       );
     });
     assert.equal(badAttempts, 1);
+  });
+
+  it('builds deduplicated candidate keys, step_list history, and maps timeouts cleanly', () => {
+    assert.equal(FAST_CHAT_MODEL, 'gemini-3.5-flash-lite');
+
+    const keys = buildCandidateApiKeys('  admin-k  ', '  env-k ');
+    assert.deepEqual(keys, [
+      { source: 'admin_key', key: 'admin-k' },
+      { source: 'aistudio_env', key: 'env-k' },
+    ]);
+
+    const dedupedKeys = buildCandidateApiKeys('same-key', 'same-key');
+    assert.deepEqual(dedupedKeys, [{ source: 'admin_key', key: 'same-key' }]);
+    assert.deepEqual(buildCandidateApiKeys('', '  '), []);
+
+    const steps = buildInteractionInputFromHistory(
+      [
+        { role: 'user', parts: [{ text: 'ভারতের রাজধানী কী?' }] },
+        { role: 'model', parts: [{ text: 'নয়াদিল্লি।' }] },
+      ],
+      'জনসংখ্যা কত?'
+    );
+    assert.equal(steps.length, 3);
+    assert.equal(steps[0].type, 'user_input');
+    assert.equal(steps[1].type, 'model_output');
+    assert.equal(steps[2].type, 'user_input');
+    assert.equal(steps[2].content[0].text, 'জনসংখ্যা কত?');
+
+    const abortErr = mapAiErrorMessage(new Error('AbortError: operation aborted due to deadline'));
+    assert.equal(abortErr.status, 503);
+    assert.ok(abortErr.message.includes('সময়'));
   });
 });
 

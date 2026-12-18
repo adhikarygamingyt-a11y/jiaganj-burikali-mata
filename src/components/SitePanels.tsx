@@ -189,20 +189,23 @@ export function PhotosPanel({ logo, gallery, saveLogo, deleteLogo, notify }: {
 
   return (
     <>
-      <PageTitle eyebrow="Visual identity" title="Photos & logo" description="Upload the temple logo and manage the public gallery." />
+      <PageTitle eyebrow="Visual identity" title="Photos & logo" description="Upload the single temple logo (automatically updates everywhere) and manage the public gallery." />
       <section className="mt-8 rounded-3xl border border-stone-200 bg-white p-6">
-        <h2 className="flex items-center gap-2 text-lg font-bold"><ImageIcon size={18} className="text-orange-600" /> Temple logo</h2>
+        <h2 className="flex items-center gap-2 text-lg font-bold"><ImageIcon size={18} className="text-orange-600" /> Temple &amp; App Logo (একক লোগো)</h2>
+        <p className="mt-1 text-sm text-stone-500">
+          Changing this single logo automatically updates the Navbar, Hero, Panjika, Temple Hours, Login pages, Donation fallback, Browser Tab Icon, and Chatbot.
+        </p>
         <div className="mt-4 flex flex-wrap items-center gap-5">
           <div className="h-24 w-24 overflow-hidden rounded-2xl border border-stone-200 bg-orange-50">
             {logo ? <img src={logo} alt="Logo" className="h-full w-full object-cover" /> : <div className="flex h-full w-full items-center justify-center text-orange-300"><ImageIcon size={28} /></div>}
           </div>
           <div className="flex flex-wrap gap-2">
-            <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-orange-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-orange-700">
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-orange-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-orange-700" data-testid="single-logo-upload-btn">
               {logoBusy ? <LoaderCircle size={16} className="animate-spin" /> : <ImageIcon size={16} />}
-              {logoBusy ? 'Uploading…' : 'Upload logo'}
+              {logoBusy ? 'Uploading…' : 'Change logo'}
               <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleLogo(f); e.target.value = ''; }} />
             </label>
-            {logo && <button onClick={() => void deleteLogo()} className="flex items-center gap-2 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-bold text-red-600 hover:bg-red-50"><Trash2 size={16} /> Reset</button>}
+            <button onClick={() => void deleteLogo()} className="flex items-center gap-2 rounded-xl border border-red-200 px-4 py-2.5 text-sm font-bold text-red-600 hover:bg-red-50"><Trash2 size={16} /> Restore default</button>
           </div>
         </div>
       </section>

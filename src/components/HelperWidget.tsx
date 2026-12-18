@@ -1,10 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, ChevronDown, MessageCircle, Send, X, Phone, Mail } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bot, ChevronDown, MessageCircle, Send, X, Phone, Mail, Sparkles, Wifi, WifiOff } from 'lucide-react';
 import { invokeEdgeFunction, supabase } from '@/lib/supabase';
 import { useSiteData } from '@/hooks/useSiteData';
+import { resolveTempleLogo } from '@/lib/constants';
 
 type Faq = { question: string; answer: string };
-type Message = { from: 'helper' | 'visitor'; text: string; fallback?: boolean };
+type MessageProvider = 'google_ai_studio' | 'fast_local' | 'offline_fallback';
+type Message = {
+  from: 'helper' | 'visitor';
+  text: string;
+  fallback?: boolean;
+  provider?: MessageProvider;
+  model?: string | null;
+  latencyMs?: number;
+};
+
+type AiStatus = {
+  connected: boolean;
+  sourceLabelBn?: string;
+  primaryModel?: string;
+  lastLatencyMs?: number | null;
+};
+
 type ChatSettings = {
   enabled: boolean;
   bot_name: string;
@@ -35,17 +52,30 @@ function sessionId(): string {
 }
 
 export function HelperWidget() {
-  const { config } = useSiteData();
+  const { config, logo: unifiedLogo } = useSiteData();
   const [settings, setSettings] = useState<ChatSettings | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [typing, setTyping] = useState(false);
+  const [waitSec, setWaitSec] = useState(0);
   const [sendError, setSendError] = useState('');
   const [suggestionsOpen, setSuggestionsOpen] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inFlightRef = useRef(false);
   const lastSubmitAtRef = useRef(0);
+
+  const refreshAiStatus = useCallback(async () => {
+    try {
+      const resp = await invokeEdgeFunction<AiStatus>('chat-ai', { action: 'status' });
+      if (resp.ok && resp.data) {
+        setAiStatus(resp.data);
+      }
+    } catch {
+      // ignore status probe error
+    }
+  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -65,21 +95,41 @@ export function HelperWidget() {
       if (faqResult.data?.length) setFaqs(faqResult.data as Faq[]);
     };
     void load();
+    void refreshAiStatus();
 
-    // Live updates: settings (including logo) apply without a reload.
     const channel = supabase
       .channel('chatbot-settings-live')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'chatbot_settings' },
-        () => void load(),
+        () => {
+          void load();
+          void refreshAiStatus();
+        },
       )
       .subscribe();
     return () => {
       void supabase.removeChannel(channel);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [refreshAiStatus]);
+
+  useEffect(() => {
+    if (open) {
+      void refreshAiStatus();
+    }
+  }, [open, refreshAiStatus]);
+
+  useEffect(() => {
+    if (!typing) {
+      setWaitSec(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setWaitSec((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [typing]);
 
   const setFaqs = (rows: Faq[]) => setFaqsState(rows);
   const [faqs, setFaqsState] = useState<Faq[]>([]);
@@ -109,9 +159,10 @@ export function HelperWidget() {
   const logoSize = settings?.logo_size || 40;
   const logoShape = settings?.logo_shape || 'circle';
   const shapeClass = logoShape === 'circle' ? 'rounded-full' : logoShape === 'square' ? 'rounded-none' : 'rounded-xl';
+  const effectiveLogo = resolveTempleLogo(unifiedLogo || settings?.logo);
 
-  const botAvatar = settings?.logo
-    ? <img src={settings.logo} alt="" className={`h-full w-full object-cover ${shapeClass}`} style={{ height: logoSize, width: logoSize }} />
+  const botAvatar = effectiveLogo
+    ? <img src={effectiveLogo} alt="" className={`h-full w-full object-cover ${shapeClass}`} style={{ height: logoSize, width: logoSize }} />
     : <MessageCircle size={17} />;
 
   const ask = async (text: string) => {
@@ -132,28 +183,61 @@ export function HelperWidget() {
       content: m.text,
     }));
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
+
     try {
-      const resp = await invokeEdgeFunction<{ reply?: string; fallback?: boolean; error?: string }>(
+      const resp = await invokeEdgeFunction<{
+        reply?: string;
+        fallback?: boolean;
+        error?: string;
+        aiConnected?: boolean;
+        provider?: MessageProvider;
+        model?: string | null;
+        latencyMs?: number;
+      }>(
         'chat-ai',
         {
           action: 'ask',
           question: trimmed,
           history,
           sessionId: sessionId(),
-        }
+        },
+        undefined,
+        { signal: controller.signal }
       );
       const body = resp.data;
+      if (typeof body?.aiConnected === 'boolean') {
+        setAiStatus((prev) => ({
+          ...(prev || {}),
+          connected: body.aiConnected!,
+          lastLatencyMs: body.latencyMs ?? prev?.lastLatencyMs ?? null,
+        }));
+      }
       if (!resp.ok || !body?.reply) {
         throw new Error(body?.error || 'এই মুহূর্তে সহায়ক উত্তর দিতে পারছে না। একটু পরে আবার চেষ্টা করুন।');
       }
-      setMessages((prev) => [...prev, { from: 'helper', text: String(body.reply), fallback: !!body.fallback }]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          from: 'helper',
+          text: String(body.reply),
+          fallback: !!body.fallback,
+          provider: body.provider,
+          model: body.model ?? null,
+          latencyMs: body.latencyMs,
+        },
+      ]);
     } catch (err) {
-      const message =
-        err instanceof Error && err.message
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      const message = isAbort
+        ? 'উত্তর আসতে ৫০ সেকেন্ডের বেশি সময় লেগে যাওয়ায় অনুরোধটি থামানো হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
+        : err instanceof Error && err.message
           ? err.message
           : 'এই মুহূর্তে সহায়ক উত্তর দিতে পারছে না। অনুগ্রহ করে কিছুক্ষণ পরে চেষ্টা করুন।';
       setSendError(message);
     } finally {
+      window.clearTimeout(timeoutId);
       inFlightRef.current = false;
       setTyping(false);
     }
@@ -169,11 +253,15 @@ export function HelperWidget() {
         className="fixed bottom-5 right-5 z-50 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-xl transition hover:scale-105 active:scale-95"
         style={{ backgroundColor: accent }}
       >
-        {open ? <X size={22} /> : settings?.logo
-          ? <img src={settings.logo} alt="" className={`object-cover ${shapeClass}`} style={{ height: logoSize, width: logoSize }} />
+        {open ? <X size={22} /> : effectiveLogo
+          ? <img src={effectiveLogo} alt="" className={`object-cover ${shapeClass}`} style={{ height: logoSize, width: logoSize }} />
           : <Bot size={25} />}
         {!open && (
-          <span className="absolute -right-0.5 -top-0.5 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-400" />
+          <span
+            className={`absolute -right-0.5 -top-0.5 h-3.5 w-3.5 rounded-full border-2 border-white ${
+              aiStatus?.connected === false ? 'bg-amber-400' : 'bg-emerald-400'
+            }`}
+          />
         )}
       </button>
 
@@ -186,13 +274,41 @@ export function HelperWidget() {
               </div>
               <div>
                 <b className="block text-sm">{settings?.bot_name || 'HELPER OF BURUKALIMATA'}</b>
-                <span className="text-xs text-white/80">মন্দির ও সাধারণ জ্ঞান AI সহায়ক · ২৪/৭ সক্রিয়</span>
+                <span className="text-xs text-white/85">মন্দির ও সাধারণ জ্ঞান AI সহায়ক · ২৪/৭ সক্রিয়</span>
               </div>
             </div>
             <button onClick={() => setOpen(false)} aria-label="Close chat" className="rounded-lg p-1 hover:bg-white/10">
               <X size={17} />
             </button>
           </header>
+
+          <div
+            data-testid="chat-ai-connection-banner"
+            className={`flex items-center justify-between gap-2 border-b px-4 py-1.5 text-[11px] font-semibold ${
+              aiStatus?.connected
+                ? 'border-emerald-100 bg-emerald-50 text-emerald-800'
+                : 'border-amber-100 bg-amber-50 text-amber-800'
+            }`}
+          >
+            <span className="flex items-center gap-1.5">
+              {aiStatus?.connected ? (
+                <>
+                  <Wifi size={12} className="text-emerald-600" />
+                  <span>Google AI Studio API সংযুক্ত</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff size={12} className="text-amber-600" />
+                  <span>{aiStatus ? 'অফলাইন মন্দির তথ্য মোড' : 'সংযোগ যাচাই হচ্ছে…'}</span>
+                </>
+              )}
+            </span>
+            {aiStatus?.connected && (
+              <span className="text-[10px] text-emerald-700/80">
+                {aiStatus.lastLatencyMs ? `শেষ উত্তর: ${(aiStatus.lastLatencyMs / 1000).toFixed(1)}s` : aiStatus.primaryModel || 'Gemini দ্রুত মোড'}
+              </span>
+            )}
+          </div>
 
           <div className="flex max-h-80 flex-col gap-2.5 overflow-y-auto px-4 py-3">
             {[welcome, ...messages].map((msg, i) => (
@@ -210,6 +326,24 @@ export function HelperWidget() {
                   ) : (
                     <span key={idx}>{part.replace(/^\s*[*#]+\s+/gm, '• ')}</span>
                   )
+                )}
+                {msg.from === 'helper' && msg.provider === 'google_ai_studio' && (
+                  <div className="mt-1.5 flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                    <Sparkles size={10} />
+                    <span>
+                      Google AI Studio{msg.latencyMs ? ` · ${(msg.latencyMs / 1000).toFixed(1)}s` : ''}
+                    </span>
+                  </div>
+                )}
+                {msg.from === 'helper' && msg.provider === 'fast_local' && (
+                  <div className="mt-1 text-[10px] font-medium text-stone-400">
+                    তাৎক্ষণিক উত্তর
+                  </div>
+                )}
+                {msg.from === 'helper' && msg.provider === 'offline_fallback' && !msg.fallback && (
+                  <div className="mt-1 text-[10px] font-medium text-amber-700">
+                    যাচাইকৃত অফলাইন মন্দির তথ্য
+                  </div>
                 )}
                 {msg.from === 'helper' && msg.fallback && (settings?.contact_email || settings?.contact_phone || config.email || config.phone) && (
                   <div className="mt-2.5 flex flex-wrap gap-2">
@@ -235,10 +369,13 @@ export function HelperWidget() {
               </div>
             ))}
             {typing && (
-              <div className="flex gap-1 self-start px-3 py-2">
-                <span className="h-2 w-2 animate-bounce rounded-full bg-orange-400 [animation-delay:0ms]" />
-                <span className="h-2 w-2 animate-bounce rounded-full bg-orange-400 [animation-delay:150ms]" />
-                <span className="h-2 w-2 animate-bounce rounded-full bg-orange-400 [animation-delay:300ms]" />
+              <div className="flex items-center gap-2 self-start rounded-2xl bg-orange-50 px-3 py-2 text-xs text-stone-500">
+                <div className="flex gap-1">
+                  <span className="h-2 w-2 animate-bounce rounded-full bg-orange-400 [animation-delay:0ms]" />
+                  <span className="h-2 w-2 animate-bounce rounded-full bg-orange-400 [animation-delay:150ms]" />
+                  <span className="h-2 w-2 animate-bounce rounded-full bg-orange-400 [animation-delay:300ms]" />
+                </div>
+                <span>উত্তর তৈরি হচ্ছে{waitSec > 0 ? ` (${waitSec} সে.)` : '…'}</span>
               </div>
             )}
             <div ref={bottomRef} />

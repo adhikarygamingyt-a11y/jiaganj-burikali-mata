@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { adminSignIn, invokeEdgeFunction, supabase } from '@/lib/supabase';
 import type { FeedbackEntry, SiteConfig, GalleryItem } from '@/lib/supabase';
-import { safeUrl, shrinkImage, MAPQ, DEFAULT_CONFIG } from '@/lib/constants';
+import { safeUrl, shrinkImage, MAPQ, DEFAULT_CONFIG, DEFAULT_TEMPLE_LOGO, resolveTempleLogo } from '@/lib/constants';
 
 type TabName = 'site' | 'contact' | 'photos' | 'videos' | 'near' | 'about' | 'inbox';
 
@@ -156,8 +156,8 @@ export function AdminPanel({
   const handleLogoReset = async () => {
     try {
       await onDeleteLogo();
-      setLogoPreview('');
-      toast('Logo reset');
+      setLogoPreview(DEFAULT_TEMPLE_LOGO);
+      toast('Logo restored to default');
     } catch {
       toast('Could not reset logo');
     }
@@ -419,13 +419,13 @@ export function AdminPanel({
 
             {activeTab === 'photos' && (
               <div className="pane card">
-                <h3>Temple logo</h3>
+                <h3>Temple &amp; App Logo (একক লোগো)</h3>
                 <div className="photo-row">
-                  <img src={logoPreview || logo} alt="Current logo" />
-                  <span className="hint">Shown in the header, hero and tab. Square images work best.</span>
+                  <img src={resolveTempleLogo(logoPreview || logo)} alt="Current logo" />
+                  <span className="hint">Single unified logo — updates Navbar, Hero, Panjika, Login, Browser Tab, and Chatbot automatically.</span>
                   <span style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <label className="btn small" style={{ cursor: 'pointer' }}>
-                      Replace
+                      Change logo
                       <input
                         type="file"
                         accept="image/*"
@@ -433,7 +433,7 @@ export function AdminPanel({
                         onChange={(e) => e.target.files?.[0] && handleLogoChange(e.target.files[0])}
                       />
                     </label>
-                    <button className="btn small" type="button" onClick={handleLogoReset}>Reset</button>
+                    <button className="btn small" type="button" onClick={handleLogoReset}>Restore default</button>
                   </span>
                 </div>
                 <h3 style={{ marginTop: '0.8rem' }}>Gallery photos</h3>

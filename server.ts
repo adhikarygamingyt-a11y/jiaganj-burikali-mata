@@ -20,10 +20,15 @@ import {
   normalizeChatHistory,
 } from './server/chatPrompt';
 import {
+  FAST_CHAT_MODEL,
+  GEMINI_MODEL,
+  buildCandidateApiKeys,
   checkAndRecordThrottle,
   dedupeInFlight,
   fetchWithRetry,
-  generateChatReplyWithRetry,
+  generateFastChatReply,
+  getGeminiUsageSnapshot,
+  testGoogleAiStudioConnection,
 } from './server/geminiClient';
 import {
   computePanjikaDay,
@@ -1504,7 +1509,66 @@ export async function createServer() {
         return;
       }
 
+      if (action === 'status') {
+        const settingsRow = db.chatbot_settings[0];
+        const hasAdminKey = Boolean(settingsRow?.ai_credential?.trim());
+        const hasEnvKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+        const candidates = buildCandidateApiKeys(settingsRow?.ai_credential, process.env.GEMINI_API_KEY);
+        const usage = getGeminiUsageSnapshot();
+        const source =
+          hasAdminKey && hasEnvKey
+            ? 'both'
+            : hasEnvKey
+              ? 'aistudio_env'
+              : hasAdminKey
+                ? 'admin_key'
+                : 'none';
+        const connected = candidates.length > 0;
+        const sourceLabelBn =
+          source === 'both'
+            ? 'Google AI Studio API + অ্যাডমিন কী সংযুক্ত'
+            : source === 'aistudio_env'
+              ? 'Google AI Studio API (সার্ভার) সংযুক্ত'
+              : source === 'admin_key'
+                ? 'Google AI Studio (অ্যাডমিন কী) সংযুক্ত'
+                : 'Google AI Studio API সংযুক্ত নয় (অফলাইন মোড)';
+
+        res.json({
+          connected,
+          enabled: Boolean(settingsRow?.enabled),
+          source,
+          sourceLabelBn,
+          primaryModel: FAST_CHAT_MODEL,
+          fallbackModel: GEMINI_MODEL,
+          lastVerifiedAt: usage.lastVerifiedAt,
+          lastLatencyMs: usage.lastLatencyMs,
+          lastModelUsed: usage.lastModelUsed,
+          lastStatusOk: usage.lastStatusOk,
+          lastError: usage.lastError,
+        });
+        return;
+      }
+
+      if (action === 'test_connection') {
+        const auth = getAuthUser(req);
+        if (!auth) {
+          res.status(401).json({ error: 'Unauthorized' });
+          return;
+        }
+        const check = isAuthorizedAdmin(db, auth.profile, auth.tokenKind);
+        if (!check.authorized) {
+          res.status(403).json({ error: 'Only administrators can test the AI connection.' });
+          return;
+        }
+        const settingsRow = db.chatbot_settings[0];
+        const candidates = buildCandidateApiKeys(settingsRow?.ai_credential, process.env.GEMINI_API_KEY);
+        const testRes = await testGoogleAiStudioConnection(candidates);
+        res.json(testRes);
+        return;
+      }
+
       if (action === 'ask') {
+        const requestStartedAt = Date.now();
         const settingsRow = db.chatbot_settings[0];
         if (!settingsRow?.enabled) {
           res.status(503).json({ error: 'দুঃখিত, এই মুহূর্তে AI চ্যাটবট সাময়িকভাবে বন্ধ রয়েছে।' });
@@ -1545,7 +1609,8 @@ export async function createServer() {
           created_at: new Date().toISOString(),
         });
 
-        const apiKey = (settingsRow.ai_credential || process.env.GEMINI_API_KEY || '').trim();
+        const candidateKeys = buildCandidateApiKeys(settingsRow.ai_credential, process.env.GEMINI_API_KEY);
+        const aiConnected = candidateKeys.length > 0;
 
         // Fast-path & offline path for deterministic greeting/casual or verified temple FAQ without burning Gemini quota when absent
         const offlineMatched = matchVerifiedTempleKnowledge({
@@ -1559,7 +1624,7 @@ export async function createServer() {
           todayPanjikaSummary,
         });
 
-        // For pure short greetings/casual messages, return a warm Bengali conversational reply immediately (saves API quota & prevents any irrelevant temple/priest dump)
+        // For pure short greetings/casual messages, return a warm Bengali conversational reply immediately
         if ((intent === 'greeting' || intent === 'casual') && offlineMatched && settingsRow.language !== 'en' && settingsRow.language !== 'hi') {
           db.chat_messages.unshift({
             id: crypto.randomUUID(),
@@ -1571,14 +1636,23 @@ export async function createServer() {
           });
           if (db.chat_messages.length > 500) db.chat_messages.length = 500;
           saveDb(db);
-          res.json({ reply: offlineMatched, fallback: false, intent, contact: contactInfo });
+          res.json({
+            reply: offlineMatched,
+            fallback: false,
+            intent,
+            contact: contactInfo,
+            aiConnected,
+            provider: 'fast_local',
+            model: null,
+            latencyMs: Date.now() - requestStartedAt,
+          });
           return;
         }
 
-        if (!apiKey) {
+        if (!aiConnected) {
           if (intent === 'general_knowledge') {
             const noAiMsg =
-              'দুঃখিত, সাধারণ জ্ঞান ও বিস্তৃত প্রশ্নের উত্তর দিতে অ্যাডমিন প্যানেলে AI (Gemini) সার্ভিস সক্রিয় করা প্রয়োজন। তবে মন্দিরের সময়সূচি, পঞ্জিকা বা পূজা সংক্রান্ত যেকোনো প্রশ্ন আমাকে করতে পারেন!';
+              'দুঃখিত, সাধারণ জ্ঞান ও বিস্তৃত প্রশ্নের উত্তর দিতে অ্যাডমিন প্যানেলে Google AI Studio (Gemini) API সংযুক্ত করা প্রয়োজন। তবে মন্দিরের সময়সূচি, পঞ্জিকা বা পূজা সংক্রান্ত যেকোনো প্রশ্ন আমাকে করতে পারেন!';
             db.chat_messages.unshift({
               id: crypto.randomUUID(),
               session_id: sessionId,
@@ -1589,7 +1663,16 @@ export async function createServer() {
             });
             if (db.chat_messages.length > 500) db.chat_messages.length = 500;
             saveDb(db);
-            res.json({ reply: noAiMsg, fallback: true, intent, contact: contactInfo });
+            res.json({
+              reply: noAiMsg,
+              fallback: true,
+              intent,
+              contact: contactInfo,
+              aiConnected: false,
+              provider: 'offline_fallback',
+              model: null,
+              latencyMs: Date.now() - requestStartedAt,
+            });
             return;
           }
           const finalReply = offlineMatched || fallback;
@@ -1604,7 +1687,16 @@ export async function createServer() {
           });
           if (db.chat_messages.length > 500) db.chat_messages.length = 500;
           saveDb(db);
-          res.json({ reply: finalReply, fallback: isFallback, intent, contact: contactInfo });
+          res.json({
+            reply: finalReply,
+            fallback: isFallback,
+            intent,
+            contact: contactInfo,
+            aiConnected: false,
+            provider: 'offline_fallback',
+            model: null,
+            latencyMs: Date.now() - requestStartedAt,
+          });
           return;
         }
 
@@ -1640,34 +1732,41 @@ export async function createServer() {
 
         const dedupeKey = `ask:${sessionId}:${intent}:${question.toLowerCase()}`;
         let reply = '';
+        let modelUsed: string | null = null;
+        let providerUsed: 'google_ai_studio' | 'offline_fallback' = 'google_ai_studio';
         let aiError: unknown = null;
 
         try {
-          reply = await dedupeInFlight(dedupeKey, () =>
-            generateChatReplyWithRetry({
-              apiKey,
+          const aiRes = await dedupeInFlight(dedupeKey, () =>
+            generateFastChatReply({
+              apiKeys: candidateKeys,
               history,
               systemInstruction,
               question,
+              totalDeadlineMs: 45_000,
             })
           );
+          reply = aiRes.text;
+          modelUsed = aiRes.model;
+          providerUsed = 'google_ai_studio';
         } catch (err) {
           aiError = err;
           reply = '';
         }
 
         if (!reply && aiError) {
-          // For temple intents we can still fall back cleanly to verified offline knowledge if Gemini isn't responding,
-          // UNLESS it's a rate limit error which we report clearly if general_knowledge or no verified match exists.
           const mapped = mapAiErrorMessage(aiError);
           if ((intent === 'temple' || intent === 'website') && offlineMatched && mapped.status !== 429) {
             reply = offlineMatched;
+            providerUsed = 'offline_fallback';
+            modelUsed = null;
           } else if (mapped.status === 429) {
             saveDb(db);
             res.status(429).json({
               error: mapped.message,
               intent,
               contact: contactInfo,
+              aiConnected,
             });
             return;
           } else {
@@ -1676,6 +1775,7 @@ export async function createServer() {
               error: mapped.message,
               intent,
               contact: contactInfo,
+              aiConnected,
             });
             return;
           }
@@ -1683,6 +1783,8 @@ export async function createServer() {
 
         if (!reply) {
           reply = offlineMatched || fallback;
+          providerUsed = 'offline_fallback';
+          modelUsed = null;
         }
 
         const isFallback = reply.includes(fallback.slice(0, 30));
@@ -1702,6 +1804,10 @@ export async function createServer() {
           fallback: isFallback,
           intent,
           contact: contactInfo,
+          aiConnected,
+          provider: providerUsed,
+          model: modelUsed,
+          latencyMs: Date.now() - requestStartedAt,
         });
         return;
       }
@@ -3124,6 +3230,16 @@ export async function createServer() {
           upserted.push(row);
           broadcastRealtime(table, 'INSERT', row);
         }
+        if (table === 'site_logo') {
+          const unifiedLogo =
+            typeof row.data === 'string' && row.data.trim() ? row.data.trim() : '/1791452453929.png';
+          row.data = unifiedLogo;
+          if (db.chatbot_settings[0]) {
+            db.chatbot_settings[0].logo = unifiedLogo;
+            db.chatbot_settings[0].updated_at = new Date().toISOString();
+            broadcastRealtime('chatbot_settings', 'UPDATE', db.chatbot_settings[0]);
+          }
+        }
       }
       if (adminCheck.authorized && auth) {
         if (table === 'site_config') logAdminActivity(db, auth.email, 'Updated site settings');
@@ -3154,6 +3270,8 @@ export async function createServer() {
       }
       if (table === 'chatbot_settings') {
         delete patch.ai_credential;
+        delete patch.logo;
+        patch.logo = db.site_logo[0]?.data || '/1791452453929.png';
       }
       const updatedRows: Record<string, unknown>[] = [];
       for (let i = 0; i < tableArr.length; i++) {
@@ -3179,6 +3297,18 @@ export async function createServer() {
           const [removed] = tableArr.splice(i, 1);
           deleted.push(removed);
           broadcastRealtime(table, 'DELETE', null, removed);
+        }
+      }
+      if (table === 'site_logo') {
+        const fallbackLogo = '/1791452453929.png';
+        if (db.site_logo.length === 0) {
+          db.site_logo = [{ id: 1, data: fallbackLogo }];
+          broadcastRealtime('site_logo', 'UPDATE', db.site_logo[0]);
+        }
+        if (db.chatbot_settings[0]) {
+          db.chatbot_settings[0].logo = db.site_logo[0]?.data || fallbackLogo;
+          db.chatbot_settings[0].updated_at = new Date().toISOString();
+          broadcastRealtime('chatbot_settings', 'UPDATE', db.chatbot_settings[0]);
         }
       }
       if (adminCheck.authorized && auth && deleted.length > 0) {

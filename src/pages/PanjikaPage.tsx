@@ -1,14 +1,16 @@
 import { ArrowLeft } from 'lucide-react';
 import { LiveClockBanner } from '@/components/LiveClockBanner';
 import { PanjikaSection } from '@/components/PanjikaSection';
+import { useSiteData } from '@/hooks/useSiteData';
 
 export function PanjikaPage() {
+  const { logo } = useSiteData();
   return (
     <div id="top" className="min-h-screen bg-[#0b0608] text-[#f4e8d6]">
       <nav className="top">
         <div className="wrap">
           <a className="brand" href="/">
-            <img src="/1791452453929.png" alt="Shri Shri Buri Kali Mata" />
+            <img src={logo} alt="Shri Shri Buri Kali Mata" />
             <span>শ্রী শ্রী বুড়ি কালী মাতা · পঞ্জিকা</span>
           </a>
           <div className="nav-auth">
