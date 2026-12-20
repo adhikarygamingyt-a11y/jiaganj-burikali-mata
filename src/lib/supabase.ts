@@ -14,8 +14,28 @@ export type { SiteConfig, GalleryItem, FeedbackEntry } from './constants';
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
-export const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const envApiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const API_BASE_STORAGE_KEY = 'bkm_api_base_url';
+
+export function getApiBaseUrl(): string {
+  if (envApiBaseUrl) return envApiBaseUrl;
+  try {
+    const saved = (localStorage.getItem(API_BASE_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
+    if (saved && /^https?:\/\//i.test(saved)) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return '';
+}
+
+export const apiBaseUrl = envApiBaseUrl;
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+
+export function isNativeAppWithoutBackend(): boolean {
+  if (typeof window === 'undefined' || isSupabaseConfigured) return false;
+  const hasCapacitor = Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.());
+  return hasCapacitor && !getApiBaseUrl();
+}
 
 const TOKEN_STORAGE_KEY = 'bkm_auth_token';
 const KIND_STORAGE_KEY = 'bkm_auth_kind';
@@ -29,7 +49,7 @@ export interface UserProvidersAvailability {
 }
 
 function apiUrl(path: string): string {
-  return `${apiBaseUrl}${path}`;
+  return `${getApiBaseUrl()}${path}`;
 }
 
 function getStoredToken(): string | null {

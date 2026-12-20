@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { Download } from 'lucide-react';
 import { usePWAInstall } from '@/hooks/usePWAInstall';
+import { isNativeAndroid } from '@/lib/androidBridge';
 
 export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
-  if (isInstalled) return null;
+  if (isInstalled || isNativeAndroid()) return null;
 
   if (isInstallable) {
     return (

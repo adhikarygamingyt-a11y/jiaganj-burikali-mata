@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, ChevronDown, MessageCircle, Send, X, Phone, Mail, Sparkles, Wifi, WifiOff } from 'lucide-react';
-import { invokeEdgeFunction, supabase } from '@/lib/supabase';
+import { invokeEdgeFunction, isNativeAppWithoutBackend, supabase } from '@/lib/supabase';
 import { useSiteData } from '@/hooks/useSiteData';
 import { resolveTempleLogo } from '@/lib/constants';
+import { matchVerifiedTempleKnowledge } from '../../server/chatPrompt';
 
 type Faq = { question: string; answer: string };
 type MessageProvider = 'google_ai_studio' | 'fast_local' | 'offline_fallback';
@@ -67,13 +68,37 @@ export function HelperWidget() {
   const lastSubmitAtRef = useRef(0);
 
   const refreshAiStatus = useCallback(async () => {
+    if (isNativeAppWithoutBackend()) {
+      setAiStatus({
+        connected: false,
+        sourceLabelBn: 'অফলাইন মন্দির তথ্য মোড',
+      });
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 6_000);
     try {
-      const resp = await invokeEdgeFunction<AiStatus>('chat-ai', { action: 'status' });
-      if (resp.ok && resp.data) {
+      const resp = await invokeEdgeFunction<AiStatus>(
+        'chat-ai',
+        { action: 'status' },
+        undefined,
+        { signal: controller.signal }
+      );
+      if (resp.ok && resp.data && typeof resp.data.connected === 'boolean') {
         setAiStatus(resp.data);
+      } else {
+        setAiStatus({
+          connected: false,
+          sourceLabelBn: 'অফলাইন মন্দির তথ্য মোড',
+        });
       }
     } catch {
-      // ignore status probe error
+      setAiStatus({
+        connected: false,
+        sourceLabelBn: 'অফলাইন মন্দির তথ্য মোড',
+      });
+    } finally {
+      window.clearTimeout(timer);
     }
   }, []);
 
@@ -138,7 +163,7 @@ export function HelperWidget() {
     from: 'helper',
     text: settings?.welcome_message?.trim()
       ? settings.welcome_message
-      : 'Namaste! I am HELPER — I can answer your questions about Shri Shri Buri Kali Mata temple: hours, location, puja dates, contact, gallery, and more. How can I assist you?',
+      : 'নমস্কার! 😊 জিয়াগঞ্জ শ্রীশ্রী বুড়ি কালী মাতা ওয়েবসাইটের AI সহায়ক-এ আপনাকে স্বাগতম। মন্দিরের সময়সূচি, পূজার তারিখ বা সাধারণ যেকোনো প্রশ্ন বাংলা বা ইংরেজিতে জিজ্ঞাসা করুন!',
   }), [settings?.welcome_message]);
 
   useEffect(() => {
@@ -165,6 +190,31 @@ export function HelperWidget() {
     ? <img src={effectiveLogo} alt="" className={`h-full w-full object-cover ${shapeClass}`} style={{ height: logoSize, width: logoSize }} />
     : <MessageCircle size={17} />;
 
+  const buildLocalOfflineReply = useCallback(
+    (question: string): { reply: string; fallback: boolean; provider: MessageProvider } => {
+      const matched = matchVerifiedTempleKnowledge({
+        question,
+        config,
+        faqs,
+        contactEmail: settings?.contact_email || config.email,
+        contactPhone: settings?.contact_phone || config.phone,
+        botName: settings?.bot_name || 'HELPER OF BURUKALIMATA',
+      });
+      if (matched) {
+        return { reply: matched, fallback: false, provider: 'offline_fallback' };
+      }
+      const noBackend = isNativeAppWithoutBackend();
+      return {
+        reply: noBackend
+          ? 'এই মুহূর্তে অ্যাপটি অফলাইন মন্দির তথ্য মোডে চলছে (লাইভ সার্ভার URL যুক্ত না থাকায়)। মন্দিরের সময়সূচি, ঠিকানা, কালী পূজার তারিখ, পুরোহিত বা যোগাযোগ সম্পর্কে জানতে নিচের Quick questions ব্যবহার করুন অথবা সরাসরি মন্দির কমিটির সঙ্গে যোগাযোগ করুন।'
+          : 'এই মুহূর্তে লাইভ AI সার্ভারের সাথে সংযোগ পাওয়া যাচ্ছে না। মন্দিরের সময়সূচি, ঠিকানা, পূজার তারিখ বা যোগাযোগ সম্পর্কে জিজ্ঞাসা করুন অথবা নিচে থেকে যোগাযোগ করুন।',
+        fallback: true,
+        provider: 'offline_fallback',
+      };
+    },
+    [config, faqs, settings?.bot_name, settings?.contact_email, settings?.contact_phone]
+  );
+
   const ask = async (text: string) => {
     const trimmed = text.trim();
     const now = Date.now();
@@ -177,6 +227,23 @@ export function HelperWidget() {
     setSuggestionsOpen(false);
     setTyping(true);
     setSendError('');
+
+    if (isNativeAppWithoutBackend()) {
+      const localRes = buildLocalOfflineReply(trimmed);
+      setAiStatus({ connected: false, sourceLabelBn: 'অফলাইন মন্দির তথ্য মোড' });
+      setMessages((prev) => [
+        ...prev,
+        {
+          from: 'helper',
+          text: localRes.reply,
+          fallback: localRes.fallback,
+          provider: localRes.provider,
+        },
+      ]);
+      inFlightRef.current = false;
+      setTyping(false);
+      return;
+    }
 
     const history = messages.slice(-20).map((m) => ({
       role: m.from === 'helper' ? 'model' : 'visitor',
@@ -215,7 +282,18 @@ export function HelperWidget() {
         }));
       }
       if (!resp.ok || !body?.reply) {
-        throw new Error(body?.error || 'এই মুহূর্তে সহায়ক উত্তর দিতে পারছে না। একটু পরে আবার চেষ্টা করুন।');
+        const localRes = buildLocalOfflineReply(trimmed);
+        setAiStatus((prev) => (prev ? prev : { connected: false, sourceLabelBn: 'অফলাইন মন্দির তথ্য মোড' }));
+        setMessages((prev) => [
+          ...prev,
+          {
+            from: 'helper',
+            text: body?.error && localRes.fallback ? body.error : localRes.reply,
+            fallback: body?.error && localRes.fallback ? true : localRes.fallback,
+            provider: localRes.provider,
+          },
+        ]);
+        return;
       }
       setMessages((prev) => [
         ...prev,
@@ -228,14 +306,18 @@ export function HelperWidget() {
           latencyMs: body.latencyMs,
         },
       ]);
-    } catch (err) {
-      const isAbort = err instanceof Error && err.name === 'AbortError';
-      const message = isAbort
-        ? 'উত্তর আসতে ৫০ সেকেন্ডের বেশি সময় লেগে যাওয়ায় অনুরোধটি থামানো হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
-        : err instanceof Error && err.message
-          ? err.message
-          : 'এই মুহূর্তে সহায়ক উত্তর দিতে পারছে না। অনুগ্রহ করে কিছুক্ষণ পরে চেষ্টা করুন।';
-      setSendError(message);
+    } catch {
+      const localRes = buildLocalOfflineReply(trimmed);
+      setAiStatus({ connected: false, sourceLabelBn: 'অফলাইন মন্দির তথ্য মোড' });
+      setMessages((prev) => [
+        ...prev,
+        {
+          from: 'helper',
+          text: localRes.reply,
+          fallback: localRes.fallback,
+          provider: localRes.provider,
+        },
+      ]);
     } finally {
       window.clearTimeout(timeoutId);
       inFlightRef.current = false;
@@ -250,7 +332,7 @@ export function HelperWidget() {
       <button
         aria-label="Open support chat"
         onClick={() => setOpen((o) => !o)}
-        className="fixed bottom-5 right-5 z-50 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-xl transition hover:scale-105 active:scale-95"
+        className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] right-4 sm:right-5 z-50 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-xl transition hover:scale-105 active:scale-95"
         style={{ backgroundColor: accent }}
       >
         {open ? <X size={22} /> : effectiveLogo
@@ -266,8 +348,8 @@ export function HelperWidget() {
       </button>
 
       {open && (
-        <section className="fixed bottom-24 right-5 z-50 flex w-[min(380px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl border border-orange-100 bg-white shadow-2xl shadow-orange-900/15">
-          <header className="flex items-center justify-between px-4 py-3 text-white" style={{ backgroundColor: accent }}>
+        <section className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] right-3 sm:right-5 z-50 flex max-h-[calc(100dvh-6.75rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] w-[min(380px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl border border-orange-100 bg-white shadow-2xl shadow-orange-900/15">
+          <header className="flex shrink-0 items-center justify-between px-4 py-3 text-white" style={{ backgroundColor: accent }}>
             <div className="flex items-center gap-3">
               <div className="flex items-center justify-center bg-white/20 p-1.5" style={{ height: logoSize + 8, width: logoSize + 8, borderRadius: logoShape === 'circle' ? '9999px' : logoShape === 'square' ? '0' : '0.75rem' }}>
                 {botAvatar}
@@ -284,7 +366,7 @@ export function HelperWidget() {
 
           <div
             data-testid="chat-ai-connection-banner"
-            className={`flex items-center justify-between gap-2 border-b px-4 py-1.5 text-[11px] font-semibold ${
+            className={`flex shrink-0 items-center justify-between gap-2 border-b px-4 py-1.5 text-[11px] font-semibold ${
               aiStatus?.connected
                 ? 'border-emerald-100 bg-emerald-50 text-emerald-800'
                 : 'border-amber-100 bg-amber-50 text-amber-800'
@@ -299,7 +381,7 @@ export function HelperWidget() {
               ) : (
                 <>
                   <WifiOff size={12} className="text-amber-600" />
-                  <span>{aiStatus ? 'অফলাইন মন্দির তথ্য মোড' : 'সংযোগ যাচাই হচ্ছে…'}</span>
+                  <span>{aiStatus ? (aiStatus.sourceLabelBn || 'অফলাইন মন্দির তথ্য মোড') : 'সংযোগ যাচাই হচ্ছে…'}</span>
                 </>
               )}
             </span>
@@ -310,7 +392,7 @@ export function HelperWidget() {
             )}
           </div>
 
-          <div className="flex max-h-80 flex-col gap-2.5 overflow-y-auto px-4 py-3">
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3">
             {[welcome, ...messages].map((msg, i) => (
               <div
                 key={i}
@@ -385,7 +467,7 @@ export function HelperWidget() {
             <p className="mx-4 mb-2 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700">{sendError}</p>
           )}
 
-          <div className="border-t border-stone-100">
+          <div className="shrink-0 border-t border-stone-100">
             <button
               onClick={() => setSuggestionsOpen((o) => !o)}
               className="flex w-full items-center justify-between px-4 py-2 text-xs font-semibold text-stone-400 hover:text-stone-600"

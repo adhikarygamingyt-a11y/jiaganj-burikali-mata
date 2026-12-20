@@ -128,12 +128,16 @@ p {
 /* nav */
 nav.top {
   position: sticky;
-  top: env(safe-area-inset-top, 0px);
+  top: 0;
   z-index: 20;
   padding: 0.6rem 0;
-  background: color-mix(in srgb, var(--ink) 88%, transparent);
+  background: color-mix(in srgb, var(--ink) 92%, transparent);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
+}
+
+nav.top:first-child {
+  padding-top: calc(0.6rem + env(safe-area-inset-top, 0px));
 }
 
 nav.top .wrap {
@@ -243,25 +247,31 @@ nav.top .wrap {
 
 @media (max-width: 640px) {
   nav.top .wrap {
-    gap: 0.55rem;
+    gap: 0.45rem;
   }
   .brand img {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
   }
   .brand span {
     display: none;
   }
   .links {
     flex: 1;
-    gap: 0.1rem;
+    gap: 0.08rem;
+    padding-right: 0.5rem;
+    -webkit-mask-image: linear-gradient(to right, #000 88%, transparent);
+    mask-image: linear-gradient(to right, #000 88%, transparent);
   }
   .links a {
-    padding: 0.3rem 0.5rem;
-    font-size: 0.86rem;
+    padding: 0.28rem 0.45rem;
+    font-size: 0.84rem;
+  }
+  .nav-auth {
+    gap: 0.35rem;
   }
   .signin-btn {
-    padding: 0.4rem 0.6rem;
+    padding: 0.38rem 0.55rem;
   }
   .signin-btn span {
     display: none;
