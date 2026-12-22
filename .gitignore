@@ -20,3 +20,6 @@ android/capacitor-cordova-android-plugins/
 debug.keystore
 *.apk
 *.aab
+SKILL.md
+SKILL.md.locked
+private-archive/
