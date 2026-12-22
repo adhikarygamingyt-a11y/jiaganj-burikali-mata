@@ -1,0 +1,40 @@
+{
+  "_note": "Fictional API request payloads matching actual endpoints in server.ts.",
+  "chatAsk": {
+    "method": "POST",
+    "path": "/api/functions/chat-ai",
+    "body": {
+      "action": "ask",
+      "question": "মন্দির কখন খোলা থাকে?",
+      "history": []
+    }
+  },
+  "donationSubmitUtr": {
+    "method": "POST",
+    "path": "/api/donations/submit-utr",
+    "body": {
+      "donorName": "Aarav Sample",
+      "donorPhone": "9000000000",
+      "donorEmail": "donor.demo@example.invalid",
+      "amount": 101,
+      "utr": "123456789012",
+      "paymentApp": "upi_qr",
+      "donorNote": "Sample voluntary offering"
+    }
+  },
+  "donationCheckStatus": {
+    "method": "POST",
+    "path": "/api/donations/check-status",
+    "body": {
+      "referenceCode": "BKM-20261222-DEMO01"
+    }
+  },
+  "donationAdminUpdateStatus": {
+    "method": "POST",
+    "path": "/api/donations/admin/don_sample00000001/status",
+    "body": {
+      "status": "verified",
+      "adminNote": "Matched against bank statement entry (fictional sample)"
+    }
+  }
+}

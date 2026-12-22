@@ -1,0 +1,31 @@
+# Fictional Sample Environment File (SAFE TEMPLATE — NO REAL SECRETS)
+# Copy .env.example to .env and replace with your own real values locally.
+
+PORT=3000
+NODE_ENV=development
+APP_URL=https://example-temple.invalid
+
+# Required for live Gemini AI chatbot / AI Brain / AI festival enrichment
+GEMINI_API_KEY=REPLACE_WITH_SERVER_SIDE_GEMINI_KEY
+
+# Required for stable production sessions (>= 16 chars; recommend 32+ random bytes)
+SESSION_SECRET=REPLACE_WITH_LONG_RANDOM_SESSION_SECRET
+
+# Required only when compiling standalone Android APK pointing to hosted backend
+VITE_API_BASE_URL=https://api.example-temple.invalid
+
+# Optional external Supabase override
+VITE_SUPABASE_URL=
+VITE_SUPABASE_ANON_KEY=
+
+# Optional server-side OAuth providers
+FACEBOOK_APP_ID=
+FACEBOOK_APP_SECRET=
+APPLE_CLIENT_ID=
+APPLE_TEAM_ID=
+APPLE_KEY_ID=
+APPLE_PRIVATE_KEY=
+
+# Optional Resend transactional email for admin password resets
+RESEND_API_KEY=
+RESEND_FROM_EMAIL=no-reply@example-temple.invalid

@@ -1,0 +1,33 @@
+{
+  "_note": "Fictional sample configuration only. Replace placeholders with verified temple settings before production use.",
+  "siteName": "Example Temple Portal",
+  "timezone": "Asia/Kolkata",
+  "coordinates": {
+    "latitude": 24.2333,
+    "longitude": 88.2667
+  },
+  "email": "contact@example-temple.invalid",
+  "phone": "+91-00000-00000",
+  "address": "Example Road, Sample Town, West Bengal 742000",
+  "templeHours": {
+    "open": "05:00",
+    "close": "21:00",
+    "note": "Morning and evening aarti timings (sample)"
+  },
+  "donation": {
+    "enabled": true,
+    "upiId": "temple-demo@upi",
+    "payeeName": "Example Temple Trust",
+    "description": "Voluntary temple seva offering (sample)"
+  },
+  "chatbot": {
+    "enabled": true,
+    "botName": "Temple Helper Demo",
+    "language": "bn",
+    "allowImages": false
+  },
+  "android": {
+    "appId": "com.example.templeapp",
+    "apiBaseUrl": "https://api.example-temple.invalid"
+  }
+}

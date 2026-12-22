@@ -1,0 +1,36 @@
+{
+  "_note": "Fictional API response payloads matching actual shapes returned by server.ts.",
+  "health": {
+    "ok": true,
+    "mode": "express",
+    "timestamp": "2026-12-22T06:00:00.000Z"
+  },
+  "donationConfigPublic": {
+    "config": {
+      "enabled": true,
+      "upiId": "temple-demo@upi",
+      "payeeName": "Example Temple Trust",
+      "description": "Voluntary temple seva offering (sample)",
+      "customQrDataUrl": null,
+      "updatedAt": "2026-12-22T06:00:00.000Z",
+      "verifiedTotalAmount": 501,
+      "verifiedCount": 2
+    }
+  },
+  "donationSubmitCreated": {
+    "success": true,
+    "donation": {
+      "id": "don_sample00000001",
+      "referenceCode": "BKM-20261222-DEMO01",
+      "amount": 101,
+      "utr": "123456789012",
+      "paymentApp": "upi_qr",
+      "status": "pending",
+      "createdAt": "2026-12-22T06:00:00.000Z"
+    },
+    "message": "আপনার UTR / Transaction ID জমা হয়েছে। মন্দির প্রশাসক যাচাই করার পর অনুদানটি নিশ্চিত করা হবে।"
+  },
+  "chatAskReply": {
+    "reply": "মন্দির প্রতিদিন সকাল ৫:০০টা থেকে রাত ৯:০০টা পর্যন্ত খোলা থাকে। (Sample response)"
+  }
+}
